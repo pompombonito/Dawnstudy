@@ -166,7 +166,8 @@ try {
 
     gamePhase = "question"; gameCardIndex = 0;
     await page.evaluate(() => localStorage.setItem("dawnstudy-live-room:explanations-student", "TEST42"));
-    await page.getByRole("button", { name: width < 700 ? "Play" : "Play together", exact: true }).click();
+    if (width <= 900) await page.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("button", { name: "Play together", exact: true }).click();
     panel = page.locator(".game-round");
     await panel.getByRole("heading", { name: cards[0].question, exact: true }).waitFor(); await assertHidden(panel, cards[0]);
     assert.deepEqual(await panel.locator(".game-options button").allTextContents(), cards[0].options.map((option, index) => cards[0].option_labels[index] + option));

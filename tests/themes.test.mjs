@@ -103,11 +103,24 @@ test("prepaint bootstrap matches runtime storage selection for every theme and a
   }
 });
 
-test("prepaint bootstrap still applies Kuromi when browser storage is blocked", () => {
+test("shared-page bootstrap uses the character default when browser storage is blocked", () => {
   const actual = root();
   vm.runInNewContext(themeBootstrapScript, {
-    document: { documentElement: actual },
+    document: { documentElement: actual }, location: { pathname: "/shared/sample" },
     localStorage: { getItem() { throw new Error("Storage blocked"); } },
   });
   assert.deepEqual(actual, { dataset: { theme: "dark", character: "kuromi", colorTheme: "kuromi-dark" }, style: { colorScheme: "dark" } });
+});
+
+
+test("the landing page starts light without a session and retains signed-in preferences", () => {
+  for (const [localStorage, expected] of [
+    [storage({ [GUEST_THEME_STORAGE_KEY]: "forest-dark" }), "classic-light"],
+    [{ getItem() { throw new Error("Storage blocked"); } }, "classic-light"],
+    [storage({ [SESSION_STORAGE_KEY]: "session", [THEME_STORAGE_KEY]: "ocean-dark" }), "ocean-dark"],
+  ]) {
+    const actual = root();
+    vm.runInNewContext(themeBootstrapScript, { location: { pathname: "/" }, localStorage, document: { documentElement: actual } });
+    assert.equal(actual.dataset.colorTheme, expected);
+  }
 });

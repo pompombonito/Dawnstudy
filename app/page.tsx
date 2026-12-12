@@ -8,25 +8,23 @@ import StudyFigures from "./components/StudyFigures";
 import AnswerExplanation, { type ExplanationCard } from "./components/AnswerExplanation";
 import { choiceLabel } from "./choice-labels";
 import ThemePicker from "./components/ThemePicker";
-import { applyTheme, DEFAULT_THEME, GUEST_THEME_STORAGE_KEY, getTheme, normalizeTheme, readInitialTheme, THEME_STORAGE_KEY } from "./community/themes";
+import { applyTheme, normalizeTheme, readInitialTheme, THEME_STORAGE_KEY } from "./community/themes";
 import { useCommunity } from "./community/useCommunity";
 import { communityApi } from "./community/api";
 import type { Theme } from "./community/types";
-import Onboarding from "./community/Onboarding";
-import ProfilePage from "./community/ProfilePage";
-import FriendsPage from "./community/FriendsPage";
-import GameRoom from "./community/GameRoom";
+import dynamic from "next/dynamic";
+
 import CompanionDock from "./community/CompanionDock";
-import Agreement from "./community/Agreement";
-import { DawnArtwork, DawnMark } from "./components/DawnArtwork";
+
+import WorkspaceNavigation, { UploadMark, Wordmark, type WorkspaceView } from "./components/WorkspaceNavigation";
 import { cancelGenerationJob, findGenerationJob, generationReadyText, generationRetryText, mergeGenerationStatus, GenerationCancelledError, GenerationJobError, GenerationJobMissingError, pollGenerationJob, startGenerationJob, QuestionnaireTypeMismatchError, type GenerationJob, type GenerationStatus, type QuestionnaireMismatchPreview } from "./generation-jobs";
 import { deleteUnsyncedStudyDraft, getUnsyncedStudyDraft, saveUnsyncedStudyDraft } from "./unsynced-study-drafts";
 import { captureGenerationRequest, deletePendingGenerationRequest, generationCheckpointRevision, getPendingGenerationRequest, restoreGenerationForm, savePendingGenerationRequest, updatePendingGenerationRequest, type PendingGenerationRequest } from "./pending-generation";
 import {
   AlarmClock, ArrowLeftRight, BookOpen, Check, CheckSquare, ChevronLeft, ChevronRight, CircleHelp, Clock3,
-  CloudUpload, Copy, Cpu, ExternalLink, FileImage, FileText, Flag, Globe2, GraduationCap, Layers3, LogOut, Menu, Mic,
+  CloudUpload, Copy, Cpu, ExternalLink, FileImage, FileText, Flag, Globe2, Layers3, LogOut, Mic,
   MicOff, Maximize2, Minimize2, Plus, Send, Share2, Sparkles, Trash2, UserRound,
-  Search, Volume2, X, ArrowUpRight, ArrowRight, FolderOpen, ChevronDown, Leaf, Users, Gamepad2, ShieldCheck, Youtube,
+  Search, Volume2, X, ArrowUpRight, ArrowRight, FolderOpen, ChevronDown, Users, Gamepad2, Youtube,
 } from "lucide-react";
 
 type Kind = "flashcards" | "multiple_choice" | "checkbox" | "identification" | "same_as_source";
@@ -45,7 +43,14 @@ type LoginResult = { token: string; user: Account };
 type ModelOption = { id: string; provider: string; name: string };
 type MaterialSearchResult = { title: string; url: string; snippet: string; file_type: string };
 type PracticeAnswer = string | string[] | Record<string, string> | null;
-type WorkspaceView = "study" | "library" | "finder" | "voice" | "about" | "friends" | "games" | "profile" | "agreement";
+function LoadingView() {
+  return <p role="status" className="view-loading"><span className="spinner"/> Loading…</p>;
+}
+const ProfilePage = dynamic(() => import("./community/ProfilePage"), { loading: LoadingView });
+const FriendsPage = dynamic(() => import("./community/FriendsPage"), { loading: LoadingView });
+const GameRoom = dynamic(() => import("./community/GameRoom"), { loading: LoadingView });
+const Agreement = dynamic(() => import("./community/Agreement"), { loading: LoadingView });
+const Onboarding = dynamic(() => import("./community/Onboarding"), { loading: LoadingView });
 type GenerationResult = StudySet & { auto_model?: string; auto_reason?: string; persistence_error?: string; continued_set_id?: string };
 type PendingGeneration = { job_id: string; base?: StudySet };
 type VoiceMode = "multiple_choice" | "identification" | "open_ended" | "enumeration";
@@ -237,12 +242,12 @@ export default function Home() {
   const [questionCount, setQuestionCount] = useState(10);
   const [difficulty, setDifficulty] = useState<"easy" | "medium" | "hard">("medium");
   const [models, setModels] = useState<ModelOption[]>([]);
-  const [theme, setTheme] = useState<Theme>(DEFAULT_THEME);
+  const [theme, setTheme] = useState<Theme>("classic-light");
   const themeSaveQueue = useRef<Promise<void>>(Promise.resolve());
   const themeSavesPending = useRef(0);
   const [activeView, setActiveView] = useState<WorkspaceView>("study");
   const [composerStep, setComposerStep] = useState(0);
-  const [moreOpen, setMoreOpen] = useState(false);
+
   const [friendToOpen, setFriendToOpen] = useState("");
   const [gameSet, setGameSet] = useState("");
   const [busy, setBusy] = useState(false);
@@ -301,7 +306,9 @@ export default function Home() {
   const [reviewActive, setReviewActive] = useState(false);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [sets, setSets] = useState<StudySet[]>([]);
-  const [showAll, setShowAll] = useState(false);
+  const [libraryQuery, setLibraryQuery] = useState("");
+  const [libraryStatus, setLibraryStatus] = useState<"loading" | "ready" | "failed">("loading");
+  const libraryRequest = useRef<AbortController | null>(null);
   const [account, setAccount] = useState<Account | null>(null);
   const [authToken, setAuthToken] = useState("");
   const community = useCommunity(authToken, account?.id);
@@ -330,53 +337,64 @@ export default function Home() {
 
   async function loadAccountSets(token: string) {
     if (!API_BASE) return;
+    libraryRequest.current?.abort();
+    const controller = new AbortController();
+    libraryRequest.current = controller;
+    const { signal } = controller;
+    setLibraryStatus("loading");
+    void loadProgress(token, signal);
+    void loadActiveLinks(token, signal);
     try {
-      const response = await fetch(`${API_BASE}/api/study-sets`, { headers: { Authorization: `Bearer ${token}` } });
-      if (response.ok) {
-        const saved: StudySet[] = await response.json();
+      const response = await fetch(API_BASE + "/api/study-sets", { headers: { Authorization: "Bearer " + token }, signal });
+      if (!response.ok) throw new Error("Library unavailable");
+      const saved: StudySet[] = await response.json();
+      if (!signal.aborted) {
         setSets(saved);
+        setLibraryStatus("ready");
       }
-    } catch { /* Auth can still be used if study-set sync is briefly unavailable. */ }
-    void loadProgress(token);
-    void loadActiveLinks(token);
+    } catch {
+      if (!signal.aborted) setLibraryStatus("failed");
+    }
   }
 
-  async function loadActiveLinks(token: string) {
+  async function loadActiveLinks(token: string, signal?: AbortSignal) {
     try {
-      const response = await fetch(`${API_BASE}/api/study-shares`, { headers: { Authorization: `Bearer ${token}` } });
+      const response = await fetch(`${API_BASE}/api/study-shares`, { signal, headers: { Authorization: `Bearer ${token}` } });
       if (response.ok) setActiveShares(await response.json());
     } catch { /* Active links can be refreshed when the account API is available. */ }
   }
 
-  async function loadProgress(token: string) {
+  async function loadProgress(token: string, signal?: AbortSignal) {
     try {
-      const response = await fetch(`${API_BASE}/api/progress`, { headers: { Authorization: `Bearer ${token}` } });
+      const response = await fetch(`${API_BASE}/api/progress`, { signal, headers: { Authorization: `Bearer ${token}` } });
       if (response.ok) setProgress(await response.json());
     } catch { /* Progress remains available when the Sheets API is reachable again. */ }
   }
 
   useEffect(() => {
     setSiteOrigin(window.location.origin);
-    let initialTheme = DEFAULT_THEME;
-    try { initialTheme = readInitialTheme(localStorage); } catch { /* Kuromi is the storage-free default. */ }
+    let initialTheme: Theme = "classic-light";
+    let token: string | null = null;
+    try {
+      token = localStorage.getItem(TOKEN_KEY);
+      if (token) initialTheme = readInitialTheme(localStorage);
+      const savedPersona = localStorage.getItem(VOICE_PERSONA_KEY) as VoicePersona | null;
+      if (savedPersona && voicePersonas.some(persona => persona.id === savedPersona)) setVoicePersona(savedPersona);
+      setDeviceVoiceURI(localStorage.getItem(VOICE_DEVICE_KEY) || "");
+    } catch { /* Storage can be unavailable in private browsing. */ }
     setTheme(applyTheme(initialTheme));
-    const savedPersona = localStorage.getItem(VOICE_PERSONA_KEY) as VoicePersona | null;
-    if (savedPersona && voicePersonas.some((persona) => persona.id === savedPersona)) setVoicePersona(savedPersona);
-    setDeviceVoiceURI(localStorage.getItem(VOICE_DEVICE_KEY) || "");
-    setSets([]);
     if (API_BASE) {
       fetch(`${API_BASE}/api/models`).then((response) => response.ok ? response.json() : null)
         .then((data) => { if (Array.isArray(data?.models)) setModels(data.models); })
         .catch(() => { /* Model list is optional; the API will explain if no model is configured. */ });
     }
-    const token = localStorage.getItem(TOKEN_KEY);
+
     if (!token || !API_BASE) return;
     setAuthToken(token);
     fetch(`${API_BASE}/api/auth/me`, { headers: { Authorization: `Bearer ${token}` } })
       .then(async (response) => {
         if (!response.ok) throw new Error("Session expired");
         setAccount(await response.json());
-        void loadAccountSets(token);
       })
       .catch(() => { localStorage.removeItem(TOKEN_KEY); setAuthToken(""); setAccount(null); setActiveShares([]); restoreGuestTheme(); });
   }, []);
@@ -412,7 +430,6 @@ export default function Home() {
     return () => window.speechSynthesis.removeEventListener("voiceschanged", refreshDeviceVoices);
   }, []);
 
-
   useEffect(() => {
     if (!authOpen || !GOOGLE_CLIENT_ID || !googleButton.current) return;
     const renderGoogleButton = () => {
@@ -444,7 +461,7 @@ export default function Home() {
       script.src = "https://accounts.google.com/gsi/client";
       script.async = true; script.defer = true;
       script.onload = renderGoogleButton;
-      script.onerror = () => setAuthError("Google sign-in could not load. Check your connection and try again.");
+      script.onerror = () => { script.remove(); setAuthError("Google sign-in could not load. Check your connection and try again."); };
       document.head.appendChild(script);
     }
   }, [authOpen]);
@@ -516,7 +533,7 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    voiceMessagesElement.current?.scrollTo({ top: voiceMessagesElement.current.scrollHeight, behavior: "smooth" });
+    voiceMessagesElement.current?.scrollTo({ top: voiceMessagesElement.current.scrollHeight, behavior: "auto" });
   }, [voiceMessages]);
 
   async function toggleExerciseFullscreen() {
@@ -537,7 +554,6 @@ export default function Home() {
     localStorage.setItem(TOKEN_KEY, data.token);
     setAuthToken(data.token); setAccount(data.user); setActiveShares([]); setAuthOpen(false);
     setAuthError(""); setError(""); setFinderError(""); setNotice(`Welcome, ${data.user.display_name || data.user.username}. Your sets will sync to your account.`);
-    void loadAccountSets(data.token);
   }
 
   function selectFiles(incoming?: FileList | File[]) {
@@ -594,27 +610,35 @@ export default function Home() {
   }
 
   useEffect(() => {
-    if (community.data?.profile?.theme && !themeSavesPending.current) setColorTheme(community.data.profile.theme);
-  }, [community.data?.profile?.theme]);
+    if (authToken && community.data?.profile?.theme && !themeSavesPending.current) setColorTheme(community.data.profile.theme);
+  }, [authToken, community.data?.profile?.theme]);
 
   useEffect(() => {
-    if (authToken && community.data?.profile?.onboarded) void loadAccountSets(authToken);
-  }, [authToken, community.data?.profile?.onboarded]);
+    if (!error || authOpen) return;
+    const message = document.querySelector(".workspace-feedback .error-box");
+    message?.scrollIntoView({ block: "nearest" });
+  }, [error, authOpen]);
+
+  const onboardingRequired = community.data?.profile?.onboarded === false;
+  const accountId = account?.id;
+  useEffect(() => {
+    if (!accountId || !authToken || onboardingRequired) return;
+    void loadAccountSets(authToken);
+    return () => libraryRequest.current?.abort();
+  }, [authToken, accountId, onboardingRequired]);
 
   function setColorTheme(nextTheme: Theme) {
     const normalized = applyTheme(normalizeTheme(nextTheme));
     setTheme(normalized);
     try {
       localStorage.setItem(THEME_KEY, normalized);
-      if (!authToken) localStorage.setItem(GUEST_THEME_STORAGE_KEY, normalized);
+
     } catch { /* Theme changes still work when device storage is unavailable. */ }
   }
 
   function restoreGuestTheme() {
-    let guestTheme = DEFAULT_THEME;
-    try { guestTheme = normalizeTheme(localStorage.getItem(GUEST_THEME_STORAGE_KEY)); } catch { /* Use Kuromi. */ }
-    setTheme(applyTheme(guestTheme));
-    try { localStorage.setItem(THEME_KEY, guestTheme); } catch { /* Device storage is optional. */ }
+    setTheme(applyTheme("classic-light"));
+
   }
 
   function chooseTheme(nextTheme: Theme) {
@@ -630,9 +654,21 @@ export default function Home() {
   }
 
   function navigateTo(view: WorkspaceView) {
-    setMoreOpen(false);
+
     setActiveView(view);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    requestAnimationFrame(() => {
+      document.getElementById("workspace-title")?.focus({ preventScroll: true });
+      window.scrollTo({ top: 0 });
+    });
+  }
+
+  function goToStep(index: number) {
+    setComposerStep(index);
+    requestAnimationFrame(() => {
+      const target = document.getElementById("creator-title");
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "nearest" });
+    });
   }
 
   function pickStudyFiles() {
@@ -662,13 +698,11 @@ export default function Home() {
     navigateTo("study");
   }
 
-
   function resetStudyAnswer() {
     setRevealed(false);
     setSelectedOption(null);
     setStudySelectedOptions([]);
     setStudyIdentificationAnswer("");
-    setMatchingResponses({});
     setMatchingResponses({});
   }
 
@@ -678,12 +712,11 @@ export default function Home() {
     setReviewSelectedOptions([]);
     setReviewIdentificationAnswer("");
     setMatchingResponses({});
-    setMatchingResponses({});
   }
 
   function navigateToLibrarySection(sectionId: string) {
     setActiveView("library");
-    window.setTimeout(() => document.getElementById(sectionId)?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+    window.setTimeout(() => document.getElementById(sectionId)?.scrollIntoView({ behavior: "auto", block: "start" }), 60);
   }
 
   function generationOptions(token: string, controller: AbortController) {
@@ -1101,8 +1134,8 @@ export default function Home() {
       setError("Sign in with any verified Gmail account or an eligible CEU Google account to make a study set.");
       return;
     }
-    if (sourceMode === "file" && !files.length) { setComposerStep(0); setError("Choose at least one study material first."); return; }
-    if (sourceMode !== "file" && !websiteUrl.trim()) { setComposerStep(0); setError("Paste a public website link first."); return; }
+    if (sourceMode === "file" && !files.length) { goToStep(0); setError("Choose at least one study material first."); return; }
+    if (sourceMode !== "file" && !websiteUrl.trim()) { goToStep(0); setError(sourceMode === "youtube" ? "Paste a public YouTube link first." : "Paste a public website link first."); return; }
     if (inputMode === "questionnaire") primeQuestionnaireMismatchSound();
     setBusy(true); setError(""); setNotice("");
     setGenerationStatus({ status: "queued", stage: "queued", message: "Joining the study queue…", completed: 0, requested: inputMode === "questionnaire" ? 0 : questionCount });
@@ -1176,7 +1209,7 @@ export default function Home() {
     setWebsiteUrl(resource.url);
     setWebsitePageRange("");
     setError("");
-    window.setTimeout(() => document.getElementById("study-source-toggle")?.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
+    window.setTimeout(() => document.getElementById("study-source-toggle")?.scrollIntoView({ behavior: "auto", block: "center" }), 50);
   }
 
   async function continueGenerating() {
@@ -1219,6 +1252,8 @@ export default function Home() {
 
   function signOut() {
     if (authToken && community.data?.profile?.onboarded) void communityApi(authToken, "/presence", undefined, "DELETE").catch(() => {});
+    libraryRequest.current?.abort();
+    setLibraryQuery("");
     setActiveView("study");
     generationController.current?.abort(); generationController.current = null;
     resetGenerationCancellation();
@@ -1227,7 +1262,7 @@ export default function Home() {
     setStatementCombinations(false);
     localStorage.removeItem(TOKEN_KEY); setAuthToken(""); setAccount(null); setSets([]); setActiveShares([]); setResult(null); setProgress(null); setReviewActive(false); setReviewQueue([]);
     restoreGuestTheme();
-    setNotice("You’re signed out. Sign in with your Google account to continue using Dawnstudy.");
+    setNotice("You’re signed out.");
   }
 
   async function removeStudySet(studySet: StudySet) {
@@ -1257,7 +1292,7 @@ export default function Home() {
     setSourceMode(normalizedSet.source_url ? /(?:youtube\.com|youtu\.be)/i.test(normalizedSet.source_url) ? "youtube" : "website" : "file");
     if (normalizedSet.source_url) setWebsiteUrl(normalizedSet.source_url);
     setReviewActive(false); setPracticeActive(false); setPracticeComplete(false); setShareUrl(""); setResult({ ...normalizedSet, items: shuffleSavedItems(normalizedSet.items, normalizedSet.type) }); setSelected(normalizedSet.type); setCurrent(0); resetStudyAnswer(); resetReviewAnswer(); setPageRanges(normalizedSet.source_url ? {} : normalizedSet.page_ranges || {}); setWebsitePageRange(normalizedSet.source_url ? normalizedSet.page_ranges?.["0"] || "" : ""); setFocusTopic(normalizedSet.focus_topic || ""); setError(""); setNotice("");
-    window.requestAnimationFrame(() => document.querySelector(".result-panel")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    window.requestAnimationFrame(() => document.querySelector(".result-panel")?.scrollIntoView({ behavior: "auto", block: "start" }));
   }
 
   function startPractice() {
@@ -1478,7 +1513,7 @@ export default function Home() {
       if (!response.ok) throw new Error(await responseError(response));
       const data = await response.json();
       setReviewQueue(data.items || []); setReviewActive(true); setResult(null); resetReviewAnswer();
-      window.requestAnimationFrame(() => document.querySelector(".review-panel")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+      window.requestAnimationFrame(() => document.querySelector(".review-panel")?.scrollIntoView({ behavior: "auto", block: "start" }));
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Could not load your review queue."); }
   }
 
@@ -1567,7 +1602,7 @@ export default function Home() {
           <i>{choiceLabel(card, index)}</i><span>{option}</span>{revealed && correct && <Check size={16} aria-label="Correct answer"/>}
         </button>;
       })}</div>
-      {selectedOption === null ? <span className="tap-hint choice-hint">Select an option to reveal the answer</span> : <p className={`choice-feedback ${selectedIsCorrect ? "correct" : "wrong"}`} role="status">{selectedIsCorrect ? "Correct! Nice work." : "Not quite. The correct answer is highlighted in green."}</p>}
+      {selectedOption === null ? <span className="tap-hint choice-hint">Select an option to reveal the answer</span> : <p className={`choice-feedback ${selectedIsCorrect ? "correct" : "wrong"}`} role="status">{selectedIsCorrect ? "Correct! Nice work." : "Not quite. Correct answer: " + displayCorrectAnswer(card)}</p>}
     </div>;
   }
 
@@ -1625,6 +1660,14 @@ export default function Home() {
 
   const FullscreenIcon = isFullscreen ? Minimize2 : Maximize2;
   const viewTitle: Record<WorkspaceView, string> = { study: "Study desk", library: "My Library", finder: "PDF Finder", voice: "Voice review", about: "About Dawnstudy", friends: "Friends", games: "Play together", profile: "My profile", agreement: "Agreement & privacy" };
+  const creating = activeView === "study" && !result && !reviewActive;
+  const heading = creating ? "Create a study set" : activeView === "study"
+    ? reviewActive ? "Scheduled review" : practiceActive ? "Practice" : "Study cards" : viewTitle[activeView];
+  const query = libraryQuery.trim().toLowerCase();
+  const matchingSets = activeView === "library" && query ? sets.filter(item => item.title.toLowerCase().includes(query)) : sets;
+  const libraryFeedback = account && (libraryStatus === "failed"
+    ? <div role="alert" className="sync-message">Couldn’t sync your library. <button className="text-button" onClick={() => void loadAccountSets(authToken)}>Retry</button></div>
+    : libraryStatus === "loading" && <p role="status" className="sync-message">Loading your sets…</p>);
   const generationStopping = generationCancelRequested || generationStatus?.status === "cancelling" || generationStatus?.status === "cancelled";
   const generationCanCancel = generationStatus && generationStatus.stage !== "saving" && generationStatus.can_cancel !== false
     && generationStatus.status !== "complete" && generationStatus.status !== "error";
@@ -1635,72 +1678,84 @@ export default function Home() {
   ].filter(Boolean).join(" · ");
 
   return (
-    <main className="shell studio-shell">
-      <input ref={input} type="file" multiple accept=".pdf,.pptx,.docx,.txt,.md,.png,.jpg,.jpeg,.webp,.bmp,.gif,.tif,.tiff" hidden onChange={(event) => { selectFiles(event.target.files || undefined); event.target.value = ""; }}/>
-      <aside className="sidebar" aria-label="Workspace navigation">
-        <button className="brand" type="button" onClick={() => navigateTo("study")} aria-label="Dawnstudy home"><DawnMark className="brand-icon"/><span className="brand-copy"><span>dawn<span className="brand-light">study</span></span><small>A LITTLE BRIGHTER, EVERY DAY</small></span></button>
-        <button type="button" className="new-session-button" onClick={beginStudySet} disabled={busy || continueBusy || generationNeedsReconnect} title="New study set"><Plus size={19}/><span>New study set</span></button>
-        <div className="side-kicker">WORKSPACE</div>
-        <nav className="desktop-navigation">
-          <button className={`nav-item ${activeView === "study" ? "active" : ""}`} title="Study desk" aria-current={activeView === "study" ? "page" : undefined} onClick={() => navigateTo("study")}><span className="nav-icon"><BookOpen size={20}/></span><span className="nav-label">Study desk</span><span className="nav-active-mark"/></button>
-          <button className={`nav-item ${activeView === "library" ? "active" : ""}`} title="My Library" aria-current={activeView === "library" ? "page" : undefined} onClick={() => navigateTo("library")}><span className="nav-icon"><FolderOpen size={20}/></span><span className="nav-label">My Library</span><span className="nav-count">{sets.length}</span></button>
-          <button className={`nav-item ${activeView === "finder" ? "active" : ""}`} title="PDF Finder" aria-current={activeView === "finder" ? "page" : undefined} onClick={() => navigateTo("finder")}><span className="nav-icon"><Search size={20}/></span><span className="nav-label">PDF Finder</span><ArrowUpRight className="nav-outward" size={15}/></button>
-          <button className={`nav-item ${activeView === "voice" ? "active" : ""}`} title="Voice review" aria-current={activeView === "voice" ? "page" : undefined} onClick={() => navigateTo("voice")}><span className="nav-icon"><Mic size={20}/></span><span className="nav-label">Voice review</span></button>
-          <button className={`nav-item ${activeView === "friends" ? "active" : ""}`} title="Friends" onClick={() => navigateTo("friends")}><span className="nav-icon"><Users size={20}/></span><span className="nav-label">Friends</span>{!!community.data?.incoming.length && <span className="nav-count">{community.data.incoming.length}</span>}</button>
-          <button className={`nav-item ${activeView === "games" ? "active" : ""}`} title="Play together" onClick={() => navigateTo("games")}><span className="nav-icon"><Gamepad2 size={20}/></span><span className="nav-label">Play together</span></button>
-          <button className={`nav-item ${activeView === "profile" ? "active" : ""}`} title="My profile" onClick={() => navigateTo("profile")}><span className="nav-icon"><UserRound size={20}/></span><span className="nav-label">My profile</span></button>
-          <button className={`nav-item ${activeView === "agreement" ? "active" : ""}`} title="Agreement & privacy" onClick={() => navigateTo("agreement")}><span className="nav-icon"><ShieldCheck size={20}/></span><span className="nav-label">Agreement & privacy</span></button>
-        </nav>
-        <div className="sidebar-bottom">
-          <div className="sidebar-note"><DawnMark/><p>Built for class notes.<br/><strong>Made for your next exam.</strong></p><span>DAWNSTUDY BY DEVON</span></div>
-          <button className={`nav-item about-nav ${activeView === "about" ? "active" : ""}`} title="About Dawnstudy" aria-current={activeView === "about" ? "page" : undefined} onClick={() => navigateTo("about")}><span className="nav-icon"><CircleHelp size={20}/></span><span className="nav-label">About Dawnstudy</span></button>
-          <div className="profile"><button className="profile-avatar-button" onClick={() => account ? navigateTo("profile") : setAuthOpen(true)} aria-label="Open profile"><Avatar id={community.data?.profile?.avatar_id || "cat"}/></button><span className="profile-name">{community.data?.profile?.nickname || account?.display_name || "Your study space"}<small>{account ? "Study workspace" : "Sign in to get started"}</small></span><button className="profile-menu" title={account ? "Sign out" : "Sign in"} aria-label={account ? "Sign out" : "Sign in"} onClick={() => account ? signOut() : setAuthOpen(true)}>{account ? <LogOut size={17}/> : <ArrowUpRight size={18}/>}</button></div>
-        </div>
-      </aside>
+    <main className={"shell studio-shell" + (account ? "" : " is-guest")}>
+      <a className="skip-link" href="#workspace-title">Skip to content</a>
+      <input ref={input} type="file" multiple accept={Array.from(supportedFiles, extension => "." + extension).join(",")} hidden onChange={(event) => { selectFiles(event.target.files || undefined); event.target.value = ""; }}/>
+      <WorkspaceNavigation active={activeView} navigate={navigateTo} newSet={beginStudySet}
+        disabled={busy || continueBusy || generationNeedsReconnect} count={sets.length} inSession={Boolean(result || reviewActive)}/>
+
       <section className="main-area" id="home">
-        <header className="topbar"><div className="topbar-left"><button className="mobile-brand" type="button" aria-label="Dawnstudy home" onClick={() => navigateTo("study")}><DawnMark/></button><div className="crumb"><span>YOUR SPACE</span><b>{viewTitle[activeView]}</b></div></div><div className="top-actions">{account && <button className="online-friends" title="Recently online friends" onClick={() => navigateTo("friends")} aria-label={`${community.data?.friends.filter(p => p.online).length || 0} friends online`}><span className="online-friend-faces">{community.data?.friends.filter(p => p.online).slice(0, 3).map(p => <Avatar key={p.id} id={p.avatar_id}/>)}</span><Users size={16}/><span>{community.data?.friends.filter(p => p.online).length || 0} online</span></button>}<ThemePicker value={theme} onChange={chooseTheme}/><span className="workspace-label"><span/> STUDY WORKSPACE</span><button className="top-account" onClick={() => account ? signOut() : setAuthOpen(true)} title={account ? "Sign out" : "Sign in"}>{account ? <LogOut size={18}/> : <UserRound size={18}/>}<span>{account ? "Sign out" : "Sign in"}</span></button></div></header>
+        <header className="desk-header">
+          <button className="compact-brand" onClick={() => navigateTo("study")}><Wordmark/></button>
+          <div className="desk-heading">
+            <h1 id="workspace-title" tabIndex={-1}>{heading}</h1>
+            {creating && <p>Turn notes into flashcards and quizzes, or import a questionnaire.</p>}
+          </div>
+          <div className="account-actions">
+            {account && <>
+              <button className="presence-link" title="Recently online friends" onClick={() => navigateTo("friends")}>
+                <Users size={17}/>{community.data?.friends.filter(p => p.online).length || 0} online
+              </button>
+              <ThemePicker value={theme} onChange={chooseTheme}/>
+              <button className="account-avatar" aria-label="Open profile" onClick={() => navigateTo("profile")}>
+                <Avatar id={community.data?.profile?.avatar_id || "cat"}/>
+              </button>
+            </>}
+            <button className="account-link" onClick={() => account ? signOut() : setAuthOpen(true)}
+              aria-label={account ? "Sign out" : "Sign in"} title={account ? "Sign out" : "Sign in"}>
+              {account ? <LogOut size={18}/> : <><UserRound size={17}/>Sign in</>}
+            </button>
+          </div>
+        </header>
         <div className="content">
-          {(error || notice) && <div className="workspace-feedback" aria-live="polite">{error && <div className="error-box"><CircleHelp size={18}/><span>{error}</span><button className="plain-icon" aria-label="Dismiss error" onClick={() => setError("")}><X size={16}/></button></div>}{notice && <div className="notice-box"><Check size={18}/><span>{notice}</span><button className="plain-icon" aria-label="Dismiss message" onClick={() => setNotice("")}><X size={16}/></button></div>}</div>}
+          {(error || notice) && <div className="workspace-feedback">{error && <div className="error-box" role="alert"><CircleHelp size={18}/><span>{error}</span><button className="plain-icon" aria-label="Dismiss error" onClick={() => setError("")}><X size={16}/></button></div>}{notice && <div className="notice-box" role="status"><Check size={18}/><span>{notice}</span><button className="plain-icon" aria-label="Dismiss message" onClick={() => setNotice("")}><X size={16}/></button></div>}</div>}
           {community.error && account && <div className="social-error" role="alert">{community.error} <button className="text-button" onClick={() => void community.refresh()}>Retry profile connection</button></div>}
           {activeView === "agreement" && <div className="workspace-view social-card agreement-page"><Agreement/></div>}
-          {(["friends", "games", "profile"] as WorkspaceView[]).includes(activeView) && !community.data?.profile?.onboarded && <div className="social-card social-empty"><h2>{account ? "Getting your space ready…" : "A little better together."}</h2><p>{account ? "Complete your profile to join the community." : "Sign in with your Google account to meet friends and play together."}</p><button className="social-button primary" onClick={() => account ? void community.refresh() : setAuthOpen(true)}>{account ? "Retry" : "Sign in"}</button></div>}
+          {(["friends", "games", "profile"] as WorkspaceView[]).includes(activeView) && !community.data?.profile?.onboarded && <div className="social-card social-empty"><h2>{account ? "Getting your space ready…" : "Sign in to use this feature"}</h2><p>{account ? "Complete your profile to join the community." : "Sign in with your Google account to meet friends and play together."}</p><button className="social-button primary" onClick={() => account ? void community.refresh() : setAuthOpen(true)}>{account ? "Retry" : "Sign in"}</button></div>}
           {community.data?.profile?.onboarded && activeView === "friends" && <FriendsPage community={community} initialPerson={friendToOpen} profile={() => navigateTo("profile")}/>}
           {community.data?.profile?.onboarded && activeView === "games" && <GameRoom community={community} sets={sets} initialSet={gameSet} friends={() => navigateTo("friends")}/>}
           {community.data?.profile?.onboarded && activeView === "profile" && <ProfilePage community={community} setTheme={setColorTheme} agreement={() => navigateTo("agreement")}/>}
           {activeView === "study" && <div className="workspace-view study-view" key="study">
           {!result && !reviewActive ? <>
-            <section className="studio-intro"><div className="studio-intro-copy"><div className="eyebrow"><span/> A FRESH START TO LEARNING</div><h1>Make room for<br/><em>your next idea.</em></h1><p>Bring your notes. Find your rhythm.<br className="desktop-break"/> Make a little progress, every day.</p></div><div className="character-theme-artwork" aria-hidden="true"><DawnArtwork variant="study" className="studio-art"/>{getTheme(theme).category === "character" && <span className="character-theme-mascot"><Avatar id={getTheme(theme).character}/><small>{getTheme(theme).title}</small></span>}</div></section>
+
             <div className="studio-dashboard">
               <section className="study-creator" aria-labelledby="creator-title">
-                <div className="creator-heading"><div><span className="section-overline">LET'S MAKE IT STICK</span><h2 id="creator-title">Start a study set</h2></div><span className="creator-step-count">0{composerStep + 1}<i>/ 03</i></span></div>
-                <div className="creation-steps" aria-label="Study set setup">{["Material", "Practice", "Create"].map((label, index) => <button type="button" key={label} className={composerStep === index ? "current" : composerStep > index ? "complete" : ""} aria-current={composerStep === index ? "step" : undefined} onClick={() => setComposerStep(index)}><i>{composerStep > index ? <Check size={14}/> : index + 1}</i><span>{label}</span></button>)}</div>
+
+                <div className="creation-steps" role="group" aria-label="Study set setup">{["Material", "Practice", "Create"].map((label, index) => <button type="button" key={label} className={composerStep === index ? "current" : composerStep > index ? "complete" : ""} aria-current={composerStep === index ? "step" : undefined} onClick={() => goToStep(index)}><i>{composerStep > index ? <Check size={14}/> : index + 1}</i><span>{label}</span></button>)}</div>
                 <div className="creator-content" key={composerStep}>
-                  {composerStep === 0 && <div className="creator-material"><div className="creator-prompt"><h3>What are you learning from?</h3><p>Use your own files or a publicly readable link.</p></div>
+                  <h2 id="creator-title" className={composerStep === 0 ? "material-title" : undefined} tabIndex={-1}>{["Add study material", "Choose a practice format", "Review your settings"][composerStep]}</h2>
+                  {composerStep === 0 && <div className="creator-material">
           <div className="questionnaire-mode" role="group" aria-label="Material type">
-            <button type="button" className="material-mode-card" aria-label="Generate from notes" aria-describedby="notes-mode-description" aria-pressed={inputMode === "notes"} onClick={() => { setInputMode("notes"); setSelected((current) => current === "same_as_source" ? "flashcards" : current); setError(""); }}>
-              <span className="material-mode-top" aria-hidden="true"><span className="material-mode-icon"><Sparkles size={21}/></span><span className="material-mode-state">{inputMode === "notes" && "Selected"}<span className="material-mode-indicator">{inputMode === "notes" && <Check size={13} strokeWidth={3}/>}</span></span></span>
+            <button type="button" className="material-mode-card" aria-pressed={inputMode === "notes"} onClick={() => { setInputMode("notes"); setSelected((current) => current === "same_as_source" ? "flashcards" : current); setError(""); }}>
+              <span className="material-mode-top" aria-hidden="true"><span className="material-mode-icon"><Sparkles size={21}/></span><span className="material-mode-state"><span className="material-mode-indicator">{inputMode === "notes" && <Check size={13} strokeWidth={3}/>}</span></span></span>
               <strong>Generate from notes</strong>
-              <span id="notes-mode-description" className="material-mode-description">Turn lessons and study notes into new questions.</span>
+              <span id="notes-mode-description" className="material-mode-description">Create questions from lessons.</span>
             </button>
-            <button type="button" className="material-mode-card" aria-label="Import questionnaire" aria-describedby="questionnaire-mode-description" aria-pressed={inputMode === "questionnaire"} onClick={() => { setInputMode("questionnaire"); setSourceMode("file"); setQuizBlueprintFile(null); setStatementCombinations(false); setError(""); }}>
-              <span className="material-mode-top" aria-hidden="true"><span className="material-mode-icon"><FileText size={21}/></span><span className="material-mode-state">{inputMode === "questionnaire" && "Selected"}<span className="material-mode-indicator">{inputMode === "questionnaire" && <Check size={13} strokeWidth={3}/>}</span></span></span>
+            <button type="button" className="material-mode-card" aria-pressed={inputMode === "questionnaire"} onClick={() => { setInputMode("questionnaire"); setSourceMode("file"); setQuizBlueprintFile(null); setStatementCombinations(false); setError(""); }}>
+              <span className="material-mode-top" aria-hidden="true"><span className="material-mode-icon"><FileText size={21}/></span><span className="material-mode-state"><span className="material-mode-indicator">{inputMode === "questionnaire" && <Check size={13} strokeWidth={3}/>}</span></span></span>
               <strong>Import questionnaire</strong>
-              <span id="questionnaire-mode-description" className="material-mode-description">Use existing questions and keep their original wording.</span>
+              <span id="questionnaire-mode-description" className="material-mode-description">Keep the original wording.</span>
             </button>
           </div>
           <div className="source-mode-toggle" id="study-source-toggle" role="group" aria-label="Choose a study material source">
-            <button type="button" className={sourceMode === "file" ? "source-mode-choice chosen" : "source-mode-choice"} aria-pressed={sourceMode === "file"} onClick={() => { setSourceMode("file"); setError(""); }}><CloudUpload size={16}/> Upload materials</button>
-            <button type="button" disabled={inputMode === "questionnaire"} className={sourceMode === "website" ? "source-mode-choice chosen" : "source-mode-choice"} aria-pressed={sourceMode === "website"} onClick={() => { setSourceMode("website"); setError(""); }}><Globe2 size={16}/> Public website</button>
+            <button type="button" className={sourceMode === "file" ? "source-mode-choice chosen" : "source-mode-choice"} aria-pressed={sourceMode === "file"} onClick={() => { setSourceMode("file"); setError(""); }}><CloudUpload size={16}/> Upload<span className="wide-word"> materials</span></button>
+            <button type="button" aria-label="Public website" disabled={inputMode === "questionnaire"} className={sourceMode === "website" ? "source-mode-choice chosen" : "source-mode-choice"} aria-pressed={sourceMode === "website"} onClick={() => { setSourceMode("website"); setError(""); }}><Globe2 size={16}/> <span className="wide-word">Public </span>website</button>
             <button type="button" disabled={inputMode === "questionnaire"} className={sourceMode === "youtube" ? "source-mode-choice chosen" : "source-mode-choice"} aria-pressed={sourceMode === "youtube"} onClick={() => { setSourceMode("youtube"); setError(""); }}><Youtube size={16}/> YouTube</button>
           </div>
-          {inputMode === "questionnaire" && <div className="questionnaire-help"><strong>Keep your original questions and answers.</strong><p>Import all questions (up to 200). Flashcards and identification show the correct answer without choices. Multiple choice keeps existing choices in order, or adds relevant choices to identification questions.</p><p>Use numbered questions or Q: / A: blocks, lettered choices, and Answer: lines or an Answer key section. Include key pages. Missing answers and new choices use AI and are marked for review. Text wording is preserved; scanned images may have OCR errors.</p></div>}
+          {inputMode === "questionnaire" && <details className="import-guide">
+            <summary>How to import questions and answer keys</summary>
+            <p>Include up to 200 numbered questions or Q/A blocks, lettered choices and any answer key pages. Check scans for text recognition errors.</p>
+            <p>Original format keeps existing choices. Flashcards and identification show answers without choices. AI supplies missing answers and new choices for review.</p>
+          </details>}
           {sourceMode === "file" ? <section className="materials-uploader">
             <div className={"upload-zone " + (dragging ? "dragging" : "")} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); selectFiles(event.dataTransfer.files); }}>
-              <span className="upload-icon"><CloudUpload size={23}/></span>
-              <span className="upload-copy"><strong>{files.length ? "Add another material" : "Drop your study materials here"}</strong><small>{files.length ? files.length + " of 5 files selected" : "Upload more than one file, or choose them from your device."}</small></span>
-              <button type="button" className="upload-browse-button" onClick={pickStudyFiles}><Plus size={15}/>{files.length ? "Add files" : "Browse files"}</button>
+              <UploadMark/>
+              <span className="upload-copy" role="status"><strong>{files.length ? files.length + " of 5 files selected" : <span className="drop-desktop">Drop your files here</span>}</strong>
+                <small>PDF, PPTX, DOCX, TXT, MD, PNG, JPG or WebP</small></span>
+              <button type="button" className="upload-browse-button" onClick={pickStudyFiles}><Plus size={17}/>{files.length ? "Add files" : "Browse files"}</button>
+
             </div>
-            <div className="upload-limits">PDF, PPTX, DOCX, TXT, MD, PNG, JPG, WEBP, BMP, GIF, TIFF · 64 MB each · 80 MB total</div>
+            <div className="upload-limits">Up to 5 files · 64 MB each · 80 MB total</div>
             {files.length > 0 && <div className="selected-files">{files.map((selectedFile, index) => {
               const extension = selectedFile.name.split(".").pop()?.toLowerCase() || "";
               const pageSelectable = extension === "pdf" || extension === "pptx";
@@ -1711,7 +1766,7 @@ export default function Home() {
             })}</div>}
           </section> : <section className="website-source-zone"><label htmlFor="website-source-url">{sourceMode === "youtube" ? "Public YouTube video" : "Public website link"}</label><div className="website-source-input"><Globe2 size={17}/><input id="website-source-url" type="url" inputMode="url" value={websiteUrl} onChange={(event) => setWebsiteUrl(event.target.value)} maxLength={2048} placeholder={sourceMode === "youtube" ? "https://www.youtube.com/watch?v=…" : "https://example.edu/biology/cell-division"}/><button type="button" onClick={() => setWebsiteUrl("")} disabled={!websiteUrl} aria-label="Clear website link"><X size={16}/></button></div><small>{sourceMode === "youtube" ? "Captions first, then video understanding if available. Public videos only; some videos cannot be read. Use the topic field to focus your quiz." : "Public pages only. Pages requiring sign-in will show a specific access message."}</small>{sourceMode !== "youtube" && <label className="file-page-range website-page-range">Pages <span>(optional, for direct PDF links)</span><input value={websitePageRange} onChange={(event) => setWebsitePageRange(event.target.value)} maxLength={120} placeholder="All pages, or 1-5, 8, 12-15"/></label>}</section>}
                     {inputMode === "notes" && <details className="scope-details quiz-blueprint-details">
-                      <summary><span><FileText size={17}/> Table of Specifications (TOS) <small>{quizBlueprintFile ? "ADDED" : "OPTIONAL"}</small></span><ChevronDown size={16}/></summary>
+                      <summary><span><FileText size={17}/> Table of Specifications (TOS) {quizBlueprintFile && <small>Added</small>}</span><ChevronDown size={16}/></summary>
                       <p className="quiz-blueprint-help">Add your instructor’s quiz plan as a PDF up to 10 MB. Its topics and weights guide the questions drawn from your study materials.</p>
                       <input ref={quizBlueprintInput} type="file" accept=".pdf,application/pdf" aria-label="Table of Specifications PDF" hidden onChange={(event) => { selectQuizBlueprint(event.target.files?.[0]); event.target.value = ""; }}/>
                       <div className="quiz-blueprint-file">
@@ -1720,40 +1775,62 @@ export default function Home() {
                         {quizBlueprintFile && <button type="button" className="remove-file" aria-label="Remove TOS PDF" onClick={() => setQuizBlueprintFile(null)}><X size={17}/></button>}
                       </div>
                     </details>}
-                    {inputMode === "notes" && <details className="scope-details"><summary><span><FileText size={17}/> Focus on a topic or chapter <small>OPTIONAL</small></span><ChevronDown size={16}/></summary><label className="focus-topic-field"><span>Topic or chapter</span><input value={focusTopic} onChange={(event) => setFocusTopic(event.target.value)} maxLength={300} placeholder="e.g. Chapter 4: cellular respiration"/><small>Leave blank to use all the selected material.</small></label></details>}
-                    <button type="button" className="finder-shortcut" onClick={() => navigateTo("finder")}><Search size={17}/><span>No material yet? <b>Find something to study</b></span><ArrowUpRight size={17}/></button>
+                    {inputMode === "notes" && <details className="scope-details"><summary><span><Search size={17}/> Focus on a topic or chapter {focusTopic && <small>Added</small>}</span><ChevronDown size={16}/></summary><label className="focus-topic-field"><span>Topic or chapter</span><input value={focusTopic} onChange={(event) => setFocusTopic(event.target.value)} maxLength={300} placeholder="e.g. Chapter 4: cellular respiration"/><small>Leave blank to use all the selected material.</small></label></details>}
+
                   </div>}
-                  {composerStep === 1 && <div className="creator-practice"><div className="creator-prompt"><h3>How do you want to practice?</h3><p>Choose the format that works for you.</p></div>
-          <div className="type-grid">{types.filter(({ id }) => inputMode === "questionnaire" || id !== "same_as_source").map(({ id, title, detail, icon: Icon }) => <button key={id} className={`type-card ${selected === id ? "chosen" : ""}`} onClick={() => { setSelected(id); if (id !== "multiple_choice") setStatementCombinations(false); setResult(null); setCurrent(0); resetStudyAnswer(); resetReviewAnswer(); setError(""); }}><span className="type-icon"><Icon size={19}/></span><span className="type-text"><strong>{title}</strong><small>{detail}</small></span>{selected === id && <span className="check-icon"><Check size={13} strokeWidth={3}/></span>}</button>)}</div>
+                  {composerStep === 1 && <div className="creator-practice">
+          <div className="type-grid">{types.filter(({ id }) => inputMode === "questionnaire" || id !== "same_as_source").map(({ id, title, detail, icon: Icon }) => <button aria-pressed={selected === id} key={id} className={`type-card ${selected === id ? "chosen" : ""}`} onClick={() => { setSelected(id); if (id !== "multiple_choice") setStatementCombinations(false); setResult(null); setCurrent(0); resetStudyAnswer(); resetReviewAnswer(); setError(""); }}><span className="type-icon"><Icon size={19}/></span><span className="type-text"><strong>{title}</strong><small>{detail}</small></span>{selected === id && <span className="check-icon"><Check size={13} strokeWidth={3}/></span>}</button>)}</div>
                     {inputMode === "notes" && selected === "multiple_choice" && <label className="statement-combination-option">
                       <input type="checkbox" checked={statementCombinations} onChange={(event) => setStatementCombinations(event.target.checked)} aria-describedby="statement-combination-hint"/>
                       <span><strong>Statement combinations</strong><small id="statement-combination-hint">Read four numbered statements and choose one combination, such as “1 and 2 only.”</small></span>
                     </label>}
                     {inputMode === "questionnaire" ? <p className="questionnaire-help">{selected === "same_as_source" ? "Keep multiple-choice and matching questions in their original formats. Extracted PDF figures stay with their questions." : "All imported questions · original wording and difficulty. Missing answers will be inferred and marked for review."}</p> : <div className="session-options"><label htmlFor="question-count">Questions<select id="question-count" value={questionCount} onChange={(event) => setQuestionCount(Number(event.target.value))}>{Array.from({ length: 20 }, (_, index) => (index + 1) * 10).map((count) => <option key={count} value={count}>{count} questions</option>)}</select></label><fieldset className="difficulty-choice"><legend>Difficulty</legend><div>{["easy", "medium", "hard"].map((level) => <button type="button" key={level} aria-pressed={difficulty === level} className={difficulty === level ? "selected" : ""} onClick={() => setDifficulty(level as "easy" | "medium" | "hard")}>{level}</button>)}</div></fieldset></div>}
                   </div>}
-                  {composerStep === 2 && <div className="creator-ready"><div className="creator-prompt"><h3>Your next session, ready to go.</h3><p>A quick look before we bring your material to life.</p></div><div className="session-summary"><span className="summary-icon"><BookOpen size={25}/></span><div><strong>{useStatementCombinations ? "Statement combinations" : types.find((type) => type.id === selected)?.title}</strong><span>{inputMode === "questionnaire" ? "All imported questions · original wording" : <>{questionCount} questions <i/> {difficulty} difficulty</>}</span><small>{sourceMode === "file" ? files.length ? `${files.length} material${files.length === 1 ? "" : "s"} selected` : "Add your material in step 1" : websiteUrl.trim() ? sourceMode === "youtube" ? "YouTube video selected" : "Public website selected" : "Add a link in step 1"}{inputMode === "notes" && focusTopic ? ` · ${focusTopic}` : ""}</small>{inputMode === "notes" && quizBlueprintFile && <small className="quiz-blueprint-caption">TOS · {quizBlueprintFile.name}</small>}</div><button type="button" className="plain-icon" aria-label="Edit practice choices" onClick={() => setComposerStep(1)}><ArrowUpRight size={18}/></button></div><label className="model-choice-field" htmlFor="model-choice"><span><Cpu size={18}/> AI model</span><select id="model-choice" value={modelChoice} onChange={(event) => setModelChoice(event.target.value)}><option value="auto">Auto choose the best available model</option>{models.map((model) => <option key={model.id} value={model.id}>{model.name} · {model.provider}</option>)}</select></label>{inputMode === "notes" && <div className="options-row generation-material-options"><button type="button" className={`web-toggle ${includeImages ? "on" : ""}`} aria-pressed={includeImages} onClick={() => setIncludeImages(!includeImages)}><span className="toggle-track"><span/></span><span><b>Include questions about images and diagrams</b><small>Use relevant figures from your material when available and keep them with their questions.</small></span><FileImage size={19}/></button><button type="button" className={`web-toggle ${web ? "on" : ""}`} aria-pressed={web} onClick={() => setWeb(!web)}><span className="toggle-track"><span/></span><span><b>Enrich with the web</b><small>Add relevant context and source links.</small></span><Globe2 size={19}/></button></div>}<details className="model-help-details"><summary>About generation <ChevronDown size={14}/></summary><p className="model-help">{inputMode === "questionnaire" ? "Imports preserve all recognized items, up to 200. AI is only used for missing answers or new choices. Supply an answer key for questions that need context. Ambiguous layouts or conflicting keys must be corrected before import." : <>Create up to 200 questions per set, with no daily generation limit. AI providers may still have their own usage limits. If a model is busy, another available model can help. Completed questions are saved, and partial sets can be continued.</>}</p></details></div>}
+                  {composerStep === 2 && <div className="creator-ready"><button className="edit-material" onClick={() => goToStep(0)}><ChevronLeft size={16}/>Edit material</button><div className="session-summary"><span className="summary-icon"><BookOpen size={25}/></span><div><strong>{useStatementCombinations ? "Statement combinations" : types.find((type) => type.id === selected)?.title}</strong><span>{inputMode === "questionnaire" ? "All imported questions · original wording" : <>{questionCount} questions <i/> {difficulty} difficulty</>}</span><small>{sourceMode === "file" ? files.length ? `${files.length} material${files.length === 1 ? "" : "s"} selected` : "Add your material in step 1" : websiteUrl.trim() ? sourceMode === "youtube" ? "YouTube video selected" : "Public website selected" : "Add a link in step 1"}{inputMode === "notes" && focusTopic ? ` · ${focusTopic}` : ""}</small>{inputMode === "notes" && quizBlueprintFile && <small className="quiz-blueprint-caption">TOS · {quizBlueprintFile.name}</small>}</div><button type="button" className="plain-icon" aria-label="Edit practice choices" onClick={() => goToStep(1)}><ArrowUpRight size={18}/></button></div><label className="model-choice-field" htmlFor="model-choice"><span><Cpu size={18}/> AI model</span><select id="model-choice" value={modelChoice} onChange={(event) => setModelChoice(event.target.value)}><option value="auto">Automatic</option>{models.map((model) => <option key={model.id} value={model.id}>{model.name} · {model.provider}</option>)}</select></label>{inputMode === "notes" && <div className="options-row generation-material-options"><button type="button" className={`web-toggle ${includeImages ? "on" : ""}`} aria-pressed={includeImages} onClick={() => setIncludeImages(!includeImages)}><span className="toggle-track"><span/></span><span><b>Include questions about images and diagrams</b><small>Use relevant figures from your material when available and keep them with their questions.</small></span><FileImage size={19}/></button><button type="button" className={`web-toggle ${web ? "on" : ""}`} aria-pressed={web} onClick={() => setWeb(!web)}><span className="toggle-track"><span/></span><span><b>Enrich with the web</b><small>Add relevant context and source links.</small></span><Globe2 size={19}/></button></div>}<details className="model-help-details"><summary>About generation <ChevronDown size={14}/></summary><p className="model-help">{inputMode === "questionnaire" ? "Imports preserve all recognized items, up to 200. AI is only used for missing answers or new choices. Supply an answer key for questions that need context. Ambiguous layouts or conflicting keys must be corrected before import." : <>Create up to 200 questions per set, with no daily generation limit. AI providers may still have their own usage limits. If a model is busy, another available model can help. Completed questions are saved, and partial sets can be continued.</>}</p></details></div>}
                 </div>
-                <div className="creator-footer"><span className="creator-footer-note">{composerStep === 0 ? <><Leaf size={15}/> One small step starts it.</> : <button type="button" className="creator-back" onClick={() => setComposerStep((step) => Math.max(0, step - 1))}><ChevronLeft size={16}/> Back</button>}</span>{composerStep < 2 ? <button className="creator-next" type="button" onClick={() => setComposerStep((step) => step + 1)}>{composerStep === 0 ? "Choose practice" : "Review & create"}<ArrowRight size={18}/></button> : <button className="generate-button" onClick={generate} disabled={busy || continueBusy || generationNeedsReconnect}>{busy ? <><span className="spinner"/> Generating...</> : <>Create study set <ArrowRight size={18}/></>}</button>}</div>
+                <div className="creator-footer"><span className="creator-footer-note">{composerStep === 0 ? (account ? null : "Sign in to create.") : <button type="button" className="creator-back" onClick={() => goToStep(composerStep - 1)}><ChevronLeft size={16}/> Back</button>}</span>{composerStep < 2 ? <button className="creator-next" type="button" onClick={() => goToStep(composerStep + 1)}>{composerStep === 0 ? "Choose practice" : "Review & create"}<ArrowRight size={18}/></button> : <button className="generate-button" onClick={generate} disabled={busy || continueBusy || generationNeedsReconnect}>{busy ? <><span className="spinner"/> Generating...</> : <>Create study set <ArrowRight size={18}/></>}</button>}</div>
               </section>
               <aside className="desk-aside" aria-label="Study overview">
-                <section className="daily-focus"><div className="daily-focus-top"><span>YOUR DAILY RHYTHM</span><DawnMark/></div><h2>A little<br/>adds up.</h2>{account && progress ? <><div className="daily-numbers"><div><strong>{progress.reviewed_today}</strong><span>reviewed today</span></div><div><strong>{progress.current_streak}<small> days</small></strong><span>current streak</span></div></div><button type="button" onClick={() => void startReview()}>Review what's due <span>{progress.due_count}</span><ArrowUpRight size={17}/></button></> : <><p>Your notes, your pace, and a fresh chance to understand something.</p><button type="button" onClick={() => setAuthOpen(true)}>Find your study rhythm <ArrowUpRight size={17}/></button></>}</section>
-                <section className="desk-library"><div className="desk-section-head"><h3>Pick up where you left off</h3><button type="button" aria-label="Open library" onClick={() => navigateTo("library")}><ArrowUpRight size={18}/></button></div>{sets.length ? <div className="desk-recent-list">{sets.slice(0,3).map((studySet,index) => <button type="button" key={studySet.id} onClick={() => openSavedSet(studySet)}><span className={`desk-set-icon tone-${index}`}><BookOpen size={20}/></span><span><strong>{studySet.title}</strong><small>{studySet.items.length} questions · {ageLabel(studySet.created_at)}</small></span><ChevronRight size={16}/></button>)}</div> : <div className="desk-empty"><FolderOpen size={27}/><strong>Your first set belongs here.</strong><p>Create a study set and make this space your own.</p></div>}</section>
-                <button type="button" className="desk-finder" onClick={() => navigateTo("finder")}><span><Search size={22}/></span><div><strong>Looking for study material?</strong><small>Search PDFs, slides, and notes</small></div><ArrowUpRight size={19}/></button>
+                {account && progress && <section className="daily-review">
+                  <h2>Today’s review</h2>
+                  <div className="review-totals">
+                    <span><b>{progress.reviewed_today}</b>reviewed</span>
+                    <span><b>{progress.current_streak}</b>day streak</span>
+                  </div>
+                  <button onClick={() => void startReview()}>Review what’s due ({progress.due_count})<ArrowRight size={17}/></button>
+                </section>}
+                {account && <>
+                <section className="desk-library"><div className="desk-section-head"><h3>Recent sets</h3><button type="button" aria-label="Open library" onClick={() => navigateTo("library")}><ArrowUpRight size={18}/></button></div>{libraryFeedback}{sets.length ? <div className="desk-recent-list">{sets.slice(0,3).map((studySet,index) => <button type="button" key={studySet.id} onClick={() => openSavedSet(studySet)}><span className={`desk-set-icon tone-${index}`}><BookOpen size={20}/></span><span><strong>{studySet.title}</strong><small>{studySet.items.length} questions · {ageLabel(studySet.created_at)}</small></span><ChevronRight size={16}/></button>)}</div> : libraryStatus === "ready" && <div className="desk-empty"><FolderOpen size={27}/><p>Your saved sets will appear here.</p></div>}</section></>}
+                {!account && composerStep === 0 && <section className="format-guide">
+                  <h2>Practice formats</h2>
+                  {types.filter(type => inputMode === "questionnaire" || type.id !== "same_as_source").map(({id, title, detail, icon: Icon}) =>
+                    <button key={id} onClick={() => { setSelected(id); if (id !== "multiple_choice") setStatementCombinations(false); goToStep(1); }}>
+                      <span className={"format-symbol " + id}><Icon size={20}/></span>
+                      <span><strong>{title}</strong><small>{detail}</small></span><ChevronRight size={16}/>
+                    </button>)}
+                </section>}
+                {!account && composerStep > 0 && <section className="format-guide">
+                  <h2>Study material</h2>
+                  <button onClick={() => goToStep(0)}><span className="format-symbol"><FileText size={19}/></span>
+                    <span><strong>{sourceMode === "file" ? files.length + " files selected" : websiteUrl || "Add a link"}</strong>
+                    <small>{sourceMode === "file" && files.length ? files.map(file => file.name).join(", ") : "Edit source"}</small></span><ChevronRight size={16}/></button>
+                </section>}
+                <button type="button" className="desk-finder" onClick={() => navigateTo("finder")}><span><Search size={21}/></span><div><strong>Find study material</strong><small>PDFs, slides and notes</small></div><ArrowUpRight size={18}/></button>
               </aside>
             </div>
-          </> : <div className="session-topline"><div><span className="section-overline">YOUR FOCUS SPACE</span><h1>One idea at a time.</h1></div><button type="button" className="outline-button" disabled={busy || continueBusy || generationNeedsReconnect} onClick={beginStudySet}><Plus size={17}/> New study set</button></div>}
+          </> : null}
           {reviewActive && <section className="review-panel"><div className="result-head"><div><div className="result-kicker"><span/> SPACED REPETITION</div><h2>{reviewQueue.length ? reviewQueue[0].study_set_title : "Review complete"}</h2><p>{reviewQueue.length ? `${reviewQueue.length} cards in this session · ${quizTypeLabel(quizKind(reviewQueue[0].card, reviewQueue[0].type))}` : "You’re all caught up for now. Nice work showing up."}</p></div><button className="plain-icon" title="Close review" onClick={() => { setReviewActive(false); setReviewQueue([]); setSelectedOption(null); }}><X size={18}/></button></div>{reviewQueue.length ? <div className="study-card"><div className="study-card-top"><span className="flashcard-label">REVIEW {reviewQueue.length} LEFT</span></div>{reviewQueue[0].card.answer_origin === "inferred" && <p className="import-review-note">AI-inferred answer · review for accuracy</p>}{renderQuestionImages(reviewQueue[0].card)}{renderCardInteraction(reviewQueue[0].card, reviewQueue[0].type, true)}<AnswerExplanation card={reviewQueue[0].card} revealed={revealed}/>{revealed && <div className="rating-row"><button disabled={reviewBusy} onClick={() => void gradeCard("again")}><b>Again</b><small>{reviewQueue[0].intervals.again}</small></button><button disabled={reviewBusy} onClick={() => void gradeCard("hard")}><b>Hard</b><small>{reviewQueue[0].intervals.hard}</small></button><button disabled={reviewBusy} onClick={() => void gradeCard("good")}><b>Good</b><small>{reviewQueue[0].intervals.good}</small></button><button disabled={reviewBusy} onClick={() => void gradeCard("easy")}><b>Easy</b><small>{reviewQueue[0].intervals.easy}</small></button></div>}</div> : <button className="review-done" onClick={() => { setReviewActive(false); setReviewQueue([]); }}>Back to study desk <ChevronRight size={15}/></button>}</section>}
           {result && practiceActive && !reviewActive && <section ref={practicePanel} className="practice-panel">
             <div className="result-head"><div><div className="result-kicker"><span/> {practiceSecondsPerQuestion === 0 ? "SELF-PACED PRACTICE" : "TIMED PRACTICE TEST"}</div><h2>{result.title}</h2><p>{practiceComplete ? "Test results and explanations" : `${result.items.length} questions · ${practiceSecondsPerQuestion === 0 ? "no time limit" : `${practiceSecondsPerQuestion} seconds per question`}`}</p></div><div className="practice-head-actions"><button className={`quiz-fullscreen-button ${isFullscreen ? "is-fullscreen" : ""}`} type="button" onClick={() => void toggleExerciseFullscreen()} aria-label={isFullscreen ? "Exit quiz fullscreen" : "Show quiz fullscreen"} aria-pressed={isFullscreen}><FullscreenIcon size={19}/><span>{isFullscreen ? "Exit fullscreen" : "Quiz fullscreen"}</span></button><button className="plain-icon" title="Exit practice test" onClick={() => { setPracticeActive(false); setPracticeComplete(false); }}><X size={18}/></button></div></div>
             {!practiceComplete && practiceCard ? <>
-              <div className="practice-timer"><AlarmClock size={18}/><span>{practiceSecondsPerQuestion === 0 ? "No time limit" : `${Math.floor(practiceTimeLeft / 60)}:${String(practiceTimeLeft % 60).padStart(2, "0")} remaining`}</span><span className="practice-progress">Question {practiceIndex + 1} of {result.items.length}</span></div>
+              <div className="practice-timer"><AlarmClock size={18}/><span>{practiceSecondsPerQuestion === 0 ? "No time limit" : `${Math.floor(practiceTimeLeft / 60)}:${String(practiceTimeLeft % 60).padStart(2, "0")} remaining`}</span><span className="practice-progress" aria-live="polite" aria-atomic="true">Question {practiceIndex + 1} of {result.items.length}</span></div>
               <div className="practice-question"><span className="face-label">QUESTION {practiceIndex + 1}</span><h3>{practiceCard.question}</h3>
                 {renderQuestionImages(practiceCard)}
                 {quizKind(practiceCard, result.type) === "matching" ? renderMatchingQuiz(practiceCard, false, practiceIndex) : ["multiple_choice", "checkbox"].includes(quizKind(practiceCard, result.type)) && practiceCard.options?.length ? <div className="practice-choices">{practiceCard.options.map((option, index) => {
                   const checkboxMode = quizKind(practiceCard, result.type) === "checkbox";
                   const answer = practiceAnswers[practiceIndex];
                   const selected = checkboxMode ? Array.isArray(answer) && answer.includes(option) : answer === option;
-                  return <button type="button" key={`${index}-${option}`} className={`practice-choice ${selected ? "selected" : ""}`} onClick={() => checkboxMode ? togglePracticeChoice(practiceIndex, option) : updatePracticeAnswer(practiceIndex, option)}><i>{choiceLabel(practiceCard, index)}</i><span>{option}</span></button>;
+                  return <button aria-pressed={selected} type="button" key={`${index}-${option}`} className={`practice-choice ${selected ? "selected" : ""}`} onClick={() => checkboxMode ? togglePracticeChoice(practiceIndex, option) : updatePracticeAnswer(practiceIndex, option)}><i>{choiceLabel(practiceCard, index)}</i><span>{option}</span></button>;
                 })}</div> : <label className="practice-written"><span>Your answer</span><textarea value={typeof practiceAnswers[practiceIndex] === "string" ? practiceAnswers[practiceIndex] as string : ""} onChange={(event) => updatePracticeAnswer(practiceIndex, event.target.value)} rows={3} placeholder="Type your answer"/></label>}
               </div>
               <div className="practice-controls"><button className="control-button" disabled={practiceIndex === 0} onClick={() => setPracticeIndex((index) => Math.max(0, index - 1))}><ChevronLeft size={15}/> Previous</button><span>{practiceAnswers.filter((answer) => answer !== null && answer !== "" && (!Array.isArray(answer) || answer.length > 0)).length} answered</span><div>{practiceIndex < result.items.length - 1 && <button className="control-button next" onClick={() => setPracticeIndex((index) => Math.min(result.items.length - 1, index + 1))}>Next <ChevronRight size={15}/></button>}<button className="finish-test" onClick={() => setPracticeComplete(true)}>Finish test</button></div></div>
@@ -1768,34 +1845,34 @@ export default function Home() {
               <button className="finish-test" onClick={() => { setPracticeActive(false); setPracticeComplete(false); }}>Back to study cards</button>
             </> : null}
           </section>}
-          {result && currentCard && !reviewActive && !practiceActive && <section className="result-panel"><div className="result-head"><div><div className="result-kicker"><span/> YOUR STUDY SET</div><h2>{result.title}</h2><p>{result.items.length} {studySetTypeLabel(result).toLowerCase()} · ready when you are{result.model ? ` · ${modelName(result.model)}` : ""}</p>{result.quiz_blueprint?.title && <p className="quiz-blueprint-caption">TOS · {result.quiz_blueprint.title}</p>}</div><button className="plain-icon" title="Close study set" onClick={() => setResult(null)}><X size={18}/></button></div>
+          {result && currentCard && !reviewActive && !practiceActive && <section className="result-panel"><div className="result-head"><div><h2>{result.title}</h2><p>{studySetTypeLabel(result)} · {result.items.length} cards{result.model ? ` · ${modelName(result.model)}` : ""}</p>{result.quiz_blueprint?.title && <p className="quiz-blueprint-caption">TOS · {result.quiz_blueprint.title}</p>}</div><button className="plain-icon" title="Close study set" onClick={() => setResult(null)}><X size={18}/></button></div>
             {result.quiz_blueprint && !!result.blueprint_coverage?.length && <QuizBlueprintCoverage blueprint={result.quiz_blueprint} coverage={result.blueprint_coverage}/>}
-            <div className="set-action-row"><label>Test pace<select value={practiceSecondsPerQuestion} onChange={(event) => setPracticeSecondsPerQuestion(Number(event.target.value))}><option value={0}>No timer</option><option value={20}>20 sec / question</option><option value={30}>30 sec / question</option><option value={45}>45 sec / question</option></select></label>{result.items.some((card) => quizKind(card, result.type) !== "flashcards") && <button className="action-button" onClick={() => { if (result) setGameSet(result.id); navigateTo("games"); }}><Gamepad2 size={15}/> Play with friends</button>}<button className="action-button" onClick={startPractice}><AlarmClock size={15}/> {practiceSecondsPerQuestion === 0 ? "Start practice" : "Start timed test"}</button><button className="action-button" onClick={() => void shareCurrentSet()} disabled={shareBusy}><Share2 size={15}/>{shareBusy ? "Working…" : "Share set"}</button></div>
+            <div className="set-action-row"><label>Test pace<select value={practiceSecondsPerQuestion} onChange={(event) => setPracticeSecondsPerQuestion(Number(event.target.value))}><option value={0}>No timer</option><option value={20}>20 sec / question</option><option value={30}>30 sec / question</option><option value={45}>45 sec / question</option></select></label><button className="action-button start-practice" onClick={startPractice}><AlarmClock size={15}/> {practiceSecondsPerQuestion === 0 ? "Start practice" : "Start timed test"}</button>{result.items.some((card) => quizKind(card, result.type) !== "flashcards") && <button className="action-button" onClick={() => { if (result) setGameSet(result.id); navigateTo("games"); }}><Gamepad2 size={15}/> Play with friends</button>}<button className="action-button" onClick={() => void shareCurrentSet()} disabled={shareBusy}><Share2 size={15}/>{shareBusy ? "Working…" : "Share set"}</button></div>
             {(result.incomplete || explanationGaps > 0) && <div className="incomplete-generation"><div><strong>{result.items.length} of {Math.max(result.items.length, result.requested_count || 0)} questions {result.items.some(card => card.imported) ? "imported" : "generated"}{explanationGaps > 0 ? ` · ${explanationGaps} explanations pending` : ""}</strong><span>{result.quiz_blueprint
                   ? "Open Quiz coverage to see remaining topics. Continue with the original material to retry. If a topic needs more evidence, start a new quiz with the TOS and the additional readings."
                   : result.source_url ? "Your generated questions are held. Continue from the same public webpage when ready."
                   : files.length ? "Your completed questions are kept. Use the original files to finish the remaining questions."
                   : "Re-select the original files to continue this set."}</span>{!result.source_url && files.length > 0 && <button type="button" className="resume-source-button" onClick={pickOriginalFiles}>Replace original files ({files.length} selected)</button>}</div><button className="continue-generation-button" disabled={continueBusy || busy || generationNeedsReconnect} onClick={() => { if (!files.length && !result.source_url) pickOriginalFiles(); else void continueGenerating(); }}>{continueBusy ? <><span className="spinner"/> Continuing…</> : <><Sparkles size={17}/> {!files.length && !result.source_url ? "Select original files" : explanationGaps > 0 && result.items.length >= (result.requested_count || result.items.length) ? "Complete explanations" : "Continue generating"}</>}</button></div>}
             {shareUrl && <div className="share-link-row"><span>Anyone with this link can view this set:</span><a href={shareUrl} target="_blank" rel="noreferrer">{shareUrl}</a><button className="plain-icon" title="Copy share link" onClick={() => { void navigator.clipboard.writeText(shareUrl).then(() => setNotice("Share link copied.")).catch(() => setNotice("Select and copy the share link above.")); }}><Copy size={15}/></button><button className="share-revoke" disabled={shareBusy} onClick={() => void turnOffShareLink(result.id)}>Turn off link</button></div>}
-            <div className="study-card"><div className="study-card-top"><span className="flashcard-label">{currentCard.statement_combinations ? "STATEMENT COMBINATIONS" : quizTypeLabel(quizKind(currentCard, result.type)).toUpperCase()}</span><span className="card-number">{String(current + 1).padStart(2,"0")} <i>/</i> {String(result.items.length).padStart(2,"0")}</span></div>
+            <div className="study-card"><div className="study-card-top"><span className="flashcard-label">{currentCard.statement_combinations ? "STATEMENT COMBINATIONS" : quizTypeLabel(quizKind(currentCard, result.type)).toUpperCase()}</span><span className="card-number" aria-live="polite" aria-atomic="true">{String(current + 1).padStart(2,"0")} <i>/</i> {String(result.items.length).padStart(2,"0")}</span></div>
               {currentCard.answer_origin === "inferred" && <p className="import-review-note">AI-inferred answer · review for accuracy</p>}{renderQuestionImages(currentCard)}{renderCardInteraction(currentCard, result.type)}
               {currentCard.source_refs?.length ? <div className="material-citations"><strong>From your material</strong>{currentCard.source_refs.map((source) => <span key={source}>{source}</span>)}</div> : null}
               <AnswerExplanation card={currentCard} revealed={revealed}/>
               {revealed && account && authToken && currentCard.card_id && <><div className="rating-prompt">How well did you recall it? Your answer schedules this card for another review.</div><div className="rating-row"><button disabled={reviewBusy} onClick={() => void gradeCurrentCard("again")}><b>Again</b><small>Hard to recall</small></button><button disabled={reviewBusy} onClick={() => void gradeCurrentCard("hard")}><b>Hard</b><small>With effort</small></button><button disabled={reviewBusy} onClick={() => void gradeCurrentCard("good")}><b>Good</b><small>Recalled it</small></button><button disabled={reviewBusy} onClick={() => void gradeCurrentCard("easy")}><b>Easy</b><small>Very easy</small></button></div></>}
-              {currentCard.card_id && <div className="card-report-wrap">{reportedCards.includes(currentCard.card_id) ? <span className="report-sent"><Check size={14}/> Report received</span> : <button className="report-toggle" onClick={() => setReportingCard(!reportingCard)}><Flag size={14}/> Report an issue with this card</button>}{reportingCard && !reportedCards.includes(currentCard.card_id) && <div className="card-report-form"><label>What should we review?<select value={reportReason} onChange={(event) => setReportReason(event.target.value)}>{reportReasons.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><textarea value={reportNote} onChange={(event) => setReportNote(event.target.value)} maxLength={500} rows={2} placeholder="Optional note to help us check it"/><button className="action-button" disabled={reportBusy} onClick={() => void submitCardReport()}>{reportBusy ? "Sending…" : "Send report"}</button></div>}</div>}
-              <div className="study-controls"><button className="control-button" onClick={() => { setCurrent((current - 1 + result.items.length) % result.items.length); resetStudyAnswer(); }}><ChevronLeft size={16}/> Previous</button><span className="dots">{result.items.slice(0, Math.min(result.items.length, 7)).map((_, index) => <i key={index} className={index === current ? "dot-active" : ""}/>)}</span><button className="control-button next" onClick={() => { setCurrent((current + 1) % result.items.length); resetStudyAnswer(); }}>Next <ChevronRight size={16}/></button></div>
+              {currentCard.card_id && <div className="card-report-wrap">{reportedCards.includes(currentCard.card_id) ? <span className="report-sent"><Check size={14}/> Report received</span> : <button className="report-toggle" aria-expanded={reportingCard} onClick={() => setReportingCard(!reportingCard)}><Flag size={14}/> Report an issue with this card</button>}{reportingCard && !reportedCards.includes(currentCard.card_id) && <div className="card-report-form"><label>What should we review?<select value={reportReason} onChange={(event) => setReportReason(event.target.value)}>{reportReasons.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><textarea aria-label="Report details (optional)" value={reportNote} onChange={(event) => setReportNote(event.target.value)} maxLength={500} rows={2} placeholder="Optional note to help us check it"/><button className="action-button" disabled={reportBusy} onClick={() => void submitCardReport()}>{reportBusy ? "Sending…" : "Send report"}</button></div>}</div>}
+              <div className="study-controls"><button className="control-button" onClick={() => { setCurrent((current - 1 + result.items.length) % result.items.length); resetStudyAnswer(); }}><ChevronLeft size={16}/> Previous</button><progress className="study-progress-meter" aria-label="Current card" value={current + 1} max={result.items.length}/><button className="control-button next" onClick={() => { setCurrent((current + 1) % result.items.length); resetStudyAnswer(); }}>Next <ChevronRight size={16}/></button></div>
               {result.sources?.length ? <div className="source-links"><Globe2 size={14}/><span>Sources:</span>{result.sources.map((source) => <a key={source.url} href={source.url} target="_blank" rel="noreferrer">{source.title}</a>)}</div> : null}
             </div></section>}
           </div>}
           {activeView === "finder" && <div className="workspace-view finder-view" key="finder">
-          <div className="workspace-page-heading"><div className="result-kicker"><span/> LEARNING MATERIALS</div><h1>Find your next study source.</h1><p>Search public files by topic, course, book, or tags.</p></div>
+
           <section className="pdf-finder-section" id="pdf-finder">
-            <div className="pdf-finder-heading"><div><div className="result-kicker"><span/> PDF FINDER</div><h2>Find material to study</h2><p>Search the web for PDFs, slides, documents, and other files Dawnstudy can read.</p></div><span className="finder-heading-icon"><Search size={20}/></span></div>
+            <div className="pdf-finder-heading"><h2>Search public PDFs, slides and documents</h2></div>
             <form className="finder-form" onSubmit={(event) => void searchMaterials(event)}>
               <label>Topic<input value={finderTopic} onChange={(event) => setFinderTopic(event.target.value)} maxLength={180} placeholder="e.g. cellular respiration"/></label>
               <label>Subject<input value={finderSubject} onChange={(event) => setFinderSubject(event.target.value)} maxLength={120} placeholder="e.g. biology"/></label>
               <label>Book or article title<input value={finderTitle} onChange={(event) => setFinderTitle(event.target.value)} maxLength={200} placeholder="Title or author, if known"/></label>
-              <label>Tags<input value={finderTags} onChange={(event) => setFinderTags(event.target.value)} maxLength={300} placeholder="e.g. lecture notes, review, anatomy"/></label>
+              <label>Tags<input value={finderTags} onChange={(event) => setFinderTags(event.target.value)} maxLength={300} placeholder="e.g. lecture notes"/></label>
               <div className="finder-form-footer"><span>Choose a result to load its link into the study set form, or open it first. Check the source’s reuse terms.</span><button className="finder-search-button" type="submit" disabled={finderBusy}>{finderBusy ? <><span className="spinner"/> Searching…</> : <><Search size={16}/> Search materials</>}</button></div>
             </form>
             {finderError && <div className="finder-error" role="alert"><CircleHelp size={15}/><span>{finderError}</span></div>}
@@ -1805,27 +1882,38 @@ export default function Home() {
           </section>
           </div>}
           {activeView === "library" && <div className="workspace-view library-view" key="library">
-          <div className="workspace-page-heading"><div className="result-kicker"><span/> YOUR STUDY SPACE</div><h1>Everything you’ve saved.</h1><p>Manage shared links, revisit a set, and keep your study rhythm in view.</p></div>
-          {account && progress && <section className="progress-panel" id="study-progress"><div className="progress-copy"><div className="result-kicker"><span/> YOUR STUDY PROGRESS</div><h2>Small steps add up.</h2><p>Review a little each day to keep ideas fresh.</p><div className="progress-stats"><div><strong>{progress.reviewed_today}</strong><span>today</span></div><div><strong>{progress.accuracy}%</strong><span>accuracy</span></div><div><strong>{progress.current_streak} <small>days</small></strong><span>current streak</span></div><div><strong>{progress.best_streak} <small>days</small></strong><span>best streak</span></div></div><div className="week-bars" aria-label="Reviews during the past seven days">{progress.week.map((day) => <div key={day.date} title={`${day.reviews} reviews`}><i style={{ height: `${Math.max(8, Math.min(100, day.reviews * 18))}%` }}/><small>{new Date(`${day.date}T12:00:00`).toLocaleDateString(undefined, { weekday: "narrow" })}</small></div>)}</div></div><button className="review-start" onClick={() => void startReview()}><Clock3 size={17}/><span>Review due</span><b>{progress.due_count}</b><ChevronRight size={16}/></button></section>}
+
+          {account && progress && <section className="progress-panel" id="study-progress"><div className="progress-copy"><h2>Reviews this week</h2><div className="progress-stats"><div><strong>{progress.reviewed_today}</strong><span>today</span></div><div><strong>{progress.accuracy}%</strong><span>accuracy</span></div><div><strong>{progress.current_streak} <small>days</small></strong><span>current streak</span></div><div><strong>{progress.best_streak} <small>days</small></strong><span>best streak</span></div></div><div className="week-bars" aria-label="Reviews during the past seven days">{progress.week.map((day) => <div key={day.date} aria-label={day.date + ", " + day.reviews + " reviews"} role="img" title={`${day.reviews} reviews`}><i style={{ height: `${day.reviews / Math.max(1, ...progress.week.map(entry => entry.reviews)) * 100}%` }}/><small>{new Date(`${day.date}T12:00:00`).toLocaleDateString(undefined, { weekday: "narrow" })}</small></div>)}</div></div><button className="review-start" onClick={() => void startReview()}><Clock3 size={17}/><span>Review due</span><b>{progress.due_count}</b><ChevronRight size={16}/></button></section>}
+          <section className="recent-section" id="recent-sets">
+            <div className="recent-head">
+              <div className="section-title-row"><h2>Saved sets</h2><span className="recent-count" aria-live="polite">{matchingSets.length}</span></div>
+              {sets.length > 0 && <label className="library-search"><Search size={17}/><input type="search" aria-label="Search saved sets" placeholder="Search saved sets" value={libraryQuery} onChange={event => setLibraryQuery(event.target.value)}/></label>}
+            </div>
+            {libraryFeedback}
+
+            {matchingSets.length ? <div className="recent-grid">{matchingSets.map((studySet, index) => <div className="recent-card-wrap" key={studySet.id}><button className="recent-card" onClick={() => openSavedSet(studySet)}><span className={`recent-art art-${["aqua", "coral", "gold"][index % 3]}`}><BookOpen size={18}/><span className="art-orbit"/></span><span className="recent-info"><span className="subject-label">{studySetTypeLabel(studySet).toUpperCase()}</span><strong>{studySet.title}</strong><small>{studySet.items.length} cards <i>·</i> {ageLabel(studySet.created_at)}</small></span><ChevronRight size={16} className="recent-arrow"/></button><button className="recent-delete" title={`Delete ${studySet.title}`} aria-label={`Delete ${studySet.title}`} onClick={() => void removeStudySet(studySet)}><Trash2 size={15}/></button></div>)}</div> : !libraryFeedback && <div className="empty-sets">
+              <Layers3 size={20}/>{!account ? <button className="text-button" onClick={() => setAuthOpen(true)}>Sign in to see your saved sets</button>
+              : sets.length ? <span>No matching sets. <button className="text-button" onClick={() => setLibraryQuery("")}>Clear search</button></span>
+              : <span>When you create a study set, you’ll find it here.</span>}
+            </div>}
+          </section>
+          {account && <>
           <section className="active-links-section" id="active-links"><div className="recent-head"><div><div className="section-title-row"><h2>Active Links</h2><span className="recent-count">{activeShares.length}</span></div><p>Share links that are currently enabled for your study sets.</p></div></div>
             {activeShares.length ? <div className="active-links-list">{activeShares.map((share) => {
               const url = `${siteOrigin}/shared/${share.token}`;
               return <article className="active-link-card" key={share.set_id}><div className="active-link-info"><span className="active-link-status"><i/> ACTIVE</span><strong>{share.title}</strong><a href={url} target="_blank" rel="noreferrer">{url}</a><small>Created {ageLabel(share.created_at)}</small></div><div className="active-link-actions"><button className="active-link-copy" type="button" onClick={() => { void navigator.clipboard.writeText(url).then(() => setNotice("Share link copied.")).catch(() => setNotice("Could not copy the share link. Select its address to copy.")); }}><Copy size={14}/> Copy</button><button className="share-revoke" disabled={shareBusy} onClick={() => void turnOffShareLink(share.set_id)}>{shareBusy ? "Working…" : "Turn off link"}</button></div></article>;
             })}</div> : <div className="active-links-empty"><Share2 size={18}/><span>{account ? "You have no active share links. Share a study set and it will appear here." : "Sign in to manage links you have shared."}</span></div>}
           </section>
-          <section className="recent-section" id="recent-sets"><div className="recent-head"><div><div className="section-title-row"><h2>Your recent sets</h2><span className="recent-count">{sets.length}</span></div><p>{account ? "Synced to your account." : "Sign in with your Google account to view your sets."}</p></div>{sets.length > 3 && <button className="see-all" onClick={() => setShowAll(!showAll)}>{showAll ? "Show less" : "See all"} <ChevronRight size={15}/></button>}</div>
-            {sets.length ? <div className="recent-grid">{sets.slice(0, showAll ? sets.length : 3).map((studySet, index) => <div className="recent-card-wrap" key={studySet.id}><button className="recent-card" onClick={() => openSavedSet(studySet)}><span className={`recent-art art-${["aqua", "coral", "gold"][index % 3]}`}><BookOpen size={18}/><span className="art-orbit"/></span><span className="recent-info"><span className="subject-label">{studySetTypeLabel(studySet).toUpperCase()}</span><strong>{studySet.title}</strong><small>{studySet.items.length} cards <i>·</i> {ageLabel(studySet.created_at)}</small></span><ChevronRight size={16} className="recent-arrow"/></button><button className="recent-delete" title={`Delete ${studySet.title}`} aria-label={`Delete ${studySet.title}`} onClick={() => void removeStudySet(studySet)}><Trash2 size={15}/></button></div>)}</div> : <div className="empty-sets"><Layers3 size={20}/><span>{account ? "Your study sets will appear here after you make one." : "Sign in with your Google account to access Dawnstudy."}</span></div>}
-            <div className="bottom-note"><span>✳</span> Little by little, a little becomes a lot. <i>— A study reminder</i></div>
-          </section>
+          </>}
           </div>}
           {activeView === "voice" && <div className="workspace-view voice-view" key="voice">
-          <div className="workspace-page-heading"><div className="result-kicker"><span/> SPEAK IT TO REMEMBER IT</div><h1>Review it out loud.</h1><p>Have a spoken, back-and-forth study session with your chosen voice and format.</p></div>
+
           <section className="voice-review" id="voice-review">
-            <div className="voice-review-heading"><div><div className="result-kicker"><span/> VOICE REVIEW</div><h2>Talk it through.</h2><p>Choose a topic and a question style for a spoken, back-and-forth review.</p></div><span className="voice-mark"><Mic size={20}/></span></div>
+            <div className="voice-review-heading"><h2>Set up a spoken review</h2></div>
             {!voiceActive ? <div className="voice-setup">
-              <label>What topic do you want to review?<input value={voiceTopic} onChange={(event) => setVoiceTopic(event.target.value)} maxLength={200} placeholder="e.g. Cell division, pharmacology, or network layers"/></label>
+              <label>What topic do you want to review?<input value={voiceTopic} onChange={(event) => setVoiceTopic(event.target.value)} maxLength={200} placeholder="e.g. Cell division"/></label>
               <label>Practice format<select value={voiceMode} onChange={(event) => setVoiceMode(event.target.value as VoiceMode)}><option value="multiple_choice">Multiple Choice Questions</option><option value="identification">Identification</option><option value="open_ended">Open-ended Questions</option><option value="enumeration">Enumeration</option></select></label>
-              <label>Conversation model<select value={voiceModelChoice} onChange={(event) => setVoiceModelChoice(event.target.value)}><option value="auto">Auto · switch if a model is busy or limited</option>{models.map((model) => <option key={model.id} value={model.id}>{model.name} · {model.provider}</option>)}</select></label>
+              <label>Conversation model<select value={voiceModelChoice} onChange={(event) => setVoiceModelChoice(event.target.value)}><option value="auto">Automatic</option>{models.map((model) => <option key={model.id} value={model.id}>{model.name} · {model.provider}</option>)}</select></label>
               <label>Voice persona<select value={voicePersona} onChange={(event) => { const value = event.target.value as VoicePersona; setVoicePersona(value); localStorage.setItem(VOICE_PERSONA_KEY, value); }}>{voicePersonas.map((persona) => <option key={persona.id} value={persona.id}>{persona.name}</option>)}</select></label>
               <div className="voice-device-choice"><label>Device voice<select value={deviceVoiceURI} onChange={(event) => { setDeviceVoiceURI(event.target.value); if (event.target.value) localStorage.setItem(VOICE_DEVICE_KEY, event.target.value); else localStorage.removeItem(VOICE_DEVICE_KEY); }}><option value="">Device default</option>{deviceVoiceURI && !deviceVoices.some((voice) => voice.voiceURI === deviceVoiceURI) && <option value={deviceVoiceURI}>Saved voice unavailable · use default</option>}{[...deviceVoices].sort((a, b) => Number(b.default) - Number(a.default) || a.name.localeCompare(b.name)).map((voice) => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name} · {voice.lang}</option>)}</select></label><button className="voice-preview" type="button" disabled={!speechAvailable} onClick={() => speakVoiceReply("Hello! I’m ready to help you review.")} aria-label="Preview selected voice" title="Preview selected voice"><Volume2 size={15}/></button></div>
               <button className="voice-start" type="button" onClick={beginVoiceReview} disabled={voiceBusy}><Mic size={16}/> Start voice review</button>
@@ -1846,22 +1934,14 @@ export default function Home() {
             {voiceError && <p className="voice-error" role="alert">{voiceError}</p>}
           </section>
           </div>}
+
           {activeView === "about" && <div className="workspace-view about-view" key="about">
-          <div className="workspace-page-heading"><div className="result-kicker"><span/> BUILT FOR CURIOUS MINDS</div><h1>A calmer way to make learning stick.</h1><p>Dawnstudy turns your learning materials into practical ways to review.</p></div>
           <section className="about-section" id="about"><div className="about-header"><div className="about-identity"><span className="eyebrow"><span/> THE PERSON BEHIND DAWNSTUDY</span><h2>Hey, I’m Devon! <span role="img" aria-label="waving hand">👋</span></h2><p>Computer Engineering Student &amp; Developer</p><strong>Centro Escolar University Manila</strong><div className="about-tags"><span>Network Engineering</span><span>Applied AI</span></div></div></div><div className="about-body"><h3>Building Dawnstudy</h3><p>I’m Jairo Devon A. Daquioag, a Computer Engineering student at Centro Escolar University Manila who enjoys building things that solve problems, no matter how small.</p><p>I created Dawnstudy with my fellow students in mind. I wanted to make studying more accessible by turning PDFs into flashcards, multiple-choice questions, identification questions, and select-all-that-apply exercises—using the AI models available through the configured provider accounts.</p><p>I’m a tech generalist at heart, with a particular interest in Network Engineering and Applied AI. I enjoy exploring technology, experimenting with different AI models, and finding practical ways to use them to make everyday tasks easier.</p><p>For me, technology isn’t just about building something impressive. It’s about building something useful, especially when it can help others without costing them anything.</p></div><div className="about-links"><h3>Let’s connect</h3><a href="https://www.linkedin.com/in/jairo-devon-daquioag-466124295/" target="_blank" rel="noreferrer"><span className="social-mark">in</span><span><strong>LinkedIn</strong><small>Jairo Devon Daquioag</small></span><span className="external-mark">↗</span></a><a href="https://www.instagram.com/jairodaquioag/" target="_blank" rel="noreferrer"><span className="social-mark">◎</span><span><strong>Instagram</strong><small>@jairodaquioag</small></span><span className="external-mark">↗</span></a><a href="mailto:daquioagjairodevon@gmail.com"><span className="social-mark">✉</span><span><strong>Email</strong><small>daquioagjairodevon@gmail.com</small></span><span className="external-mark">↗</span></a></div></section>
           </div>}
         </div>
       </section>
 
-      <nav className="mobile-bottom-nav" aria-label="Main navigation">
-        <button aria-current={activeView === "study" ? "page" : undefined} onClick={() => navigateTo("study")}><BookOpen size={18}/><span>Study</span></button>
-        <button aria-current={activeView === "library" ? "page" : undefined} onClick={() => navigateTo("library")}><Layers3 size={18}/><span>Library</span></button>
-        <button aria-current={activeView === "friends" ? "page" : undefined} onClick={() => navigateTo("friends")}><Users size={18}/><span>Friends{community.data?.incoming.length ? ` (${community.data.incoming.length})` : ""}</span></button>
-        <button aria-current={activeView === "games" ? "page" : undefined} onClick={() => navigateTo("games")}><Gamepad2 size={18}/><span>Play</span></button>
-        <button aria-expanded={moreOpen} onClick={() => setMoreOpen(v => !v)}><Menu size={18}/><span>More</span></button>
-      </nav>
-      {moreOpen && <div className="more-menu-backdrop" onClick={() => setMoreOpen(false)}><nav className="more-menu" aria-label="More pages" onClick={e => e.stopPropagation()}><div><strong>Find your way</strong><button className="plain-icon" onClick={() => setMoreOpen(false)} aria-label="Close more pages"><X size={19}/></button></div>{([ ["finder", "PDF Finder"], ["voice", "Voice review"], ["profile", "My profile"], ["agreement", "Agreement & privacy"], ["about", "About Dawnstudy"] ] as [WorkspaceView, string][]).map(([id, title]) => <button key={id} onClick={() => navigateTo(id)}>{title}<ArrowRight size={16}/></button>)}</nav></div>}
-      <CompanionDock key={`buddy-${account?.id || "guest"}`} community={community} friends={() => navigateTo("friends")} signIn={() => setAuthOpen(true)} generation={generationStatus ? {
+      <CompanionDock focusMode={!account || (activeView === "study" && !creating) || activeView === "voice" || activeView === "games"} key={`buddy-${account?.id || "guest"}`} community={community} friends={() => navigateTo("friends")} signIn={() => setAuthOpen(true)} generation={generationStatus ? {
         title: generationStopping ? generationNeedsReconnect ? "Stopping… Reconnect to confirm cancellation." : "Stopping… The current request may finish first." : generationStatus.message || "Preparing your study set…",
         detail: generationDetail || "",
         progress: generationStatus.requested > 0 && generationStatus.requested >= generationStatus.completed ? Math.min(100, generationStatus.completed / generationStatus.requested * 100) : null,
@@ -1903,7 +1983,15 @@ export default function Home() {
       {authOpen && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) { setAuthOpen(false); setAuthError(""); } }}>
         <section className="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
           <button className="modal-close" aria-label="Close" onClick={() => { setAuthOpen(false); setAuthError(""); }}><X size={18}/></button>
-          <div className="auth-main"><div className="auth-brand"><DawnMark/><span>dawnstudy</span></div><p className="auth-eyebrow">YOUR NEXT CHAPTER STARTS HERE</p><h2 id="auth-title">Welcome to your<br/>study space.</h2><p className="auth-subtitle">A place for your notes, your curiosity, and the small steps that make things click.</p>{GOOGLE_CLIENT_ID ? <div className="google-button-wrap"><div ref={googleButton} className="google-signin-container"/></div> : <div className="google-not-ready">Google sign-in is not configured yet. Please try again later.</div>}<p className="auth-school-note">Any verified Gmail account is welcome. You can also use your Google account.</p>{authError && <div className="auth-error">{authError}</div>}</div><div className="auth-art" aria-hidden="true"><DawnArtwork variant="botanical"/><div className="auth-art-copy"><strong>Good things grow<br/>one day at a time.</strong><p>Make learning a little lighter.<br/>Make today a little brighter.</p></div></div>
+          <div className="auth-main">
+            <div className="auth-brand"><Wordmark/></div>
+            <h2 id="auth-title">Sign in to Dawnstudy</h2>
+            <p className="auth-subtitle">Use a verified Gmail or eligible CEU account to create sets and save your progress.</p>
+            {GOOGLE_CLIENT_ID ? <div className="google-button-wrap"><div ref={googleButton} className="google-signin-container"/></div>
+              : <div className="google-not-ready" role="status">Google sign-in is unavailable. Please try again later.</div>}
+            {authBusy && <p role="status">Signing in…</p>}
+            {authError && <div className="auth-error" role="alert">{authError}</div>}
+          </div>
         </section>
       </div>}
     </main>

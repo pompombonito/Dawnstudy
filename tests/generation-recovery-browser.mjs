@@ -87,7 +87,7 @@ async function waitForStoredRequest(predicate) {
 }
 try {
   await page.goto(base); await page.waitForLoadState("networkidle");
-  await page.getByRole("button", { name: "Import questionnaire", exact: true }).click();
+  await page.getByRole("button", { name: /^Import questionnaire/ }).click();
   await page.locator('input[type="file"]').first().setInputFiles({ name: "biology.txt", mimeType: "text/plain", buffer: Buffer.from(sourceText) });
   await page.getByRole("button", { name: "Choose practice" }).click();
   await page.getByRole("button", { name: "Review & create" }).click();

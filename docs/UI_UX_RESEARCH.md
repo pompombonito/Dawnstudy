@@ -1,0 +1,59 @@
+# Dawnstudy interface research and design decisions
+
+12 December 2026 · Desktop and mobile study workflows
+
+The design puts the student's first decision near the top of the page. A student with lecture notes wants new questions. A student with a questionnaire may need to keep every question exactly as printed. Both can start with a PDF, so file type alone cannot distinguish their goals.
+
+This is a targeted literature review and a heuristic inspection of the previous interface, including the annotated desktop screenshot and the existing mobile navigation, creation form, theme controls and review components. No students took part. The design decisions below are applications of the evidence. Their effects on completion time, confidence and retention remain unmeasured in Dawnstudy.
+
+## What the inspection changed
+
+| Observed in the previous design | Likely consequence | Design decision and trade-off |
+| --- | --- | --- |
+| A large slogan, illustration and encouragement panel preceded or competed with the upload control. Several labels named the workspace. | A returning student had to scan past them to find the first action. | Put the working creator on the landing page. Use the sunrise and **dawnstudy** with *by Devon* below it for recognition. Shorter copy leaves less room for onboarding, so keep the difference between generating and importing visible. |
+| The signed-out desk gave a theme selector, character artwork and sign-in similar prominence. | A new visitor could spend time adjusting appearance before knowing what the product does. | Start guests in light mode and keep personal themes, characters and preferences available after sign-in. This gives up dark mode on the public landing page, including for visitors with a dark system preference. |
+| The sidebar mixed study tools, social destinations and account links. The mobile bar exposed games while PDF Finder was inside More. | Finding material required a detour on a small screen. | Group desktop destinations by purpose. Give Study, Library and Finder direct mobile access, with More for secondary destinations. Social features may require another tap. This priority follows the project brief, without traffic data to establish relative usage. |
+| The interface could show a model working on a topic with the same ready count for several minutes. | Students may interpret retries as lost progress and start over. | Keep the verified question count and current activity together, and preserve reconnect and cancellation controls when available. These communicate state. They cannot predict when a provider will finish. |
+
+**Reading the annotations.** The screenshot has red outer marks and a warmer inner outline around the theme picker. The written color key is ambiguous against this image. We interpreted the marks as requests to simplify presentation. The theme picker, companions, progress, library and authentication remain functional. The dashboard references informed alignment and grouping. Sales charts, balances and invented activity have no role in this workflow.
+
+## Research on learning and perception
+
+### Reduce unrelated work while keeping practice demanding
+
+- **Cognitive Load Theory.** John Sweller (1988), [Cognitive Load During Problem Solving](https://doi.org/10.1207/s15516709cog1202_4), showed how some problem-solving strategies can consume processing capacity needed to acquire schemas. In Dawnstudy, the student chooses material before practice settings and reviews the request before generating. Keeping the current step and a way back visible reduces what must be remembered across screens. The experiments concerned learning tasks. They establish no ideal number of form steps, and experienced users may prefer fewer transitions.
+- **Multimedia learning.** Richard E. Mayer and Roxana Moreno (2003), [Nine Ways to Reduce Cognitive Load in Multimedia Learning](https://doi.org/10.1207/S15326985EP3801_6), and Mayer and Logan Fiorella (2014), [Principles for Reducing Extraneous Processing](https://doi.org/10.1017/CBO9781139547369.015), synthesize evidence on eliminating irrelevant material and placing related text and images together. Remove competing decoration from the task area, keep diagrams with their questions and put explanations next to the checked answer. A large diagram may require vertical scrolling. Preserve legibility and its question association even then. These findings concern instruction and do not imply that every brand graphic harms learning.
+- **Retrieval practice.** Henry L. Roediger III and Jeffrey D. Karpicke (2006), [Test-Enhanced Learning](https://doi.org/10.1111/j.1467-9280.2006.01693.x), found that students who practiced recalling prose retained more on delayed tests than students who repeatedly studied it. Keep the answer and rationale hidden until the student answers or reveals the card. Make review accessible from the signed-in desk. Their free-recall experiments did not evaluate this app's multiple-choice modes, AI explanations or scheduling algorithm.
+
+### Organize choices and point to the next action
+
+- **Hick–Hyman law.** W. E. Hick (1952), [On the Rate of Gain of Information](https://doi.org/10.1080/17470215208416600), and Ray Hyman (1953), [Stimulus Information as a Determinant of Reaction Time](https://doi.org/10.1037/h0056940), related response time to uncertainty in controlled choice tasks. Separate the decision to generate or import from the decision to use a file or link. Offer statement combinations only for a compatible practice format. Searching a familiar menu differs from a timed laboratory task. Hiding a common action can slow it down.
+- **Gestalt grouping.** Johan Wagemans, James H. Elder, Michael Kubovy, Stephen E. Palmer, Mary A. Peterson, Manish Singh and Rüdiger von der Heydt (2012), [A Century of Gestalt Psychology in Visual Perception I](https://doi.org/10.1037/a0029333), review how proximity, similarity and shared regions affect grouping. Place file name, page range and removal control together. Separate recent sets and review activity from form controls. Use headings and programmatic labels too, since visual proximity alone conveys little to a screen reader.
+- **Von Restorff effect.** R. Reed Hunt (1995), [The Subtlety of Distinctiveness](https://doi.org/10.3758/BF03214414), explains why an item that differs from its context can be remembered better and why visual salience alone is an incomplete explanation. Give the next action a distinctive fill and a specific verb. Keep Back and secondary actions less prominent but readable. This is a design analogy from memory research, with no evidence here that a particular color increases clicks.
+- **Aesthetic–usability effect.** Noam Tractinsky, A. S. Katz and D. Ikar (2000), [What Is Beautiful Is Usable](https://www.sciencedirect.com/science/article/pii/S095354380000031X), found that aesthetics influenced perceived usability in an experimental system. Use consistent alignment, typography, spacing and control states across themes. Colors can vary while the meaning and placement of actions stay stable. Perceived ease can mask errors, so a visual review alone cannot verify usability.
+
+## Mobile interaction and navigation
+
+Paul M. Fitts (1954), [The Information Capacity of the Human Motor System](https://doi.org/10.1037/h0055392), linked target acquisition difficulty to movement distance and target width. Pekka Parhi, Amy Karlson and Benjamin B. Bederson (2006), [Target Size Study for One-Handed Thumb Use](https://www.microsoft.com/en-us/research/publication/target-size-study-for-one-handed-thumb-use-on-small-touchscreen-devices/), studied individual and repeated taps on handheld touchscreens. Give answer rows and labeled navigation controls generous hit areas, and keep removal controls distinct from selection. Device size and grip vary. Physical measurements from older devices do not translate directly to CSS pixels.
+
+Kara Pernice and Raluca Budiu (2016), [Hamburger Menus and Hidden Navigation Hurt UX Metrics](https://www.nngroup.com/articles/hamburger-menus/), reported lower discoverability with hidden navigation in desktop and mobile usability testing. This practitioner study supports keeping the most relevant destinations visible. It did not establish that a bottom bar always works best. A fixed bar costs reading space and can cover controls, especially when a keyboard opens.
+
+## Design guidance and accessibility criteria
+
+These are recommendations and standards, distinct from the experimental findings above.
+
+| Guidance | Application | Risk to check |
+| --- | --- | --- |
+| Jakob Nielsen (2000), [Jakob's Law](https://www.nngroup.com/articles/end-of-web-design/) | Use familiar file selection, a visible sign-in action, a labeled library and conventional Back controls. | Familiarity depends on previous experience. Keep a browse button for people who cannot drag a file. |
+| Nielsen (2006), [Progressive Disclosure](https://www.nngroup.com/articles/progressive-disclosure/) | Keep optional topic focus and Table of Specifications under labeled disclosures. Show the selected file when added. | A closed disclosure can hide an active restriction. Check it when returning to edit the request. |
+| Nielsen (1994, reviewed 2024), [10 Usability Heuristics](https://www.nngroup.com/articles/ten-usability-heuristics/) | Support recognition over recall with names beside navigation icons, selected states, recent titles and a summary before generation. Preserve status feedback, recovery and user control during long operations. | Repeated labels and live announcements can overwhelm. Distinguish meaningful changes from routine polling. |
+| W3C Accessibility Guidelines Working Group (2024), [WCAG 2.2](https://www.w3.org/TR/2024/REC-WCAG22-20241212/) | Aim for AA across interaction states and color themes. Test keyboard access, visible focus, reflow, text and control contrast, labels, errors and status messages. | A passing automated scan covers only some criteria and states. Manual keyboard and assistive technology checks are still necessary. |
+
+### Review criteria for this design
+
+- At 320 CSS pixels wide, read a long question, access its figure and reach every answer without horizontal page scrolling. Inspect controls above the bottom navigation and with a virtual keyboard open. See [Reflow](https://www.w3.org/TR/WCAG22/#reflow) and [Focus Not Obscured](https://www.w3.org/TR/WCAG22/#focus-not-obscured-minimum).
+- Aim for 44 × 44 CSS pixels on frequent touch controls where space permits. [AA target size](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html) requires 24 × 24 CSS pixels or a qualifying exception, including sufficient spacing. The larger comfort goal is a project choice.
+- Check [text contrast](https://www.w3.org/TR/WCAG22/#contrast-minimum) of at least 4.5 to 1 for normal text and 3 to 1 for large text, plus [3 to 1 for required visual cues](https://www.w3.org/TR/WCAG22/#non-text-contrast). Check selected, error and focus states in light and dark palettes. Use text or shape alongside color.
+- Open and close sign-in and navigation overlays by keyboard. Check focus on entry, during tabbing and on return. Follow the [WAI-ARIA dialog pattern](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/) for modal interactions. Verify that [status messages](https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html) can be announced without moving focus and that reduced motion leaves feedback understandable.
+
+For a future student study, compare the time and errors involved in importing an existing questionnaire, creating new questions from notes and resuming a saved set. Ask participants what a stalled count means, where they would expect to find appearance settings, and whether they can identify an AI explanation. Record first choices, wrong turns and successful completions separately from satisfaction ratings.

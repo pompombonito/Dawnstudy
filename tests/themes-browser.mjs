@@ -14,7 +14,7 @@ const errors = [], savedThemes = [], metrics = [];
 let profile = { user_id: "theme-student", nickname: "June", avatar_id: "kuromi", gender: "prefer-not-to-say", theme: "dark", discoverable: false, companion_id: "cat", companion_name: "Miso", onboarded: true, terms_version: "2026-10-30", terms_accepted_at: "now", key_fingerprint: "", public_key: null };
 
 async function context(storage = {}, width = 1440) {
-  const c = await browser.newContext({ viewport: { width, height: 1000 }, reducedMotion: "reduce" });
+  const c = await browser.newContext({ viewport: { width, height: 1000 }, colorScheme: "dark", reducedMotion: "reduce" });
   if (Object.keys(storage).length) await c.addInitScript(values => {
     if (!sessionStorage.getItem("theme-qa-seeded")) {
       for (const [key, value] of Object.entries(values)) localStorage.setItem(key, value);
@@ -53,7 +53,7 @@ async function themed(p, id) {
   assert.equal(await p.locator("html").getAttribute("data-theme"), id.endsWith("-light") ? "light" : "dark");
 }
 async function open(p) {
-  if (!await p.locator(".theme-picker-popover").isVisible()) await p.getByRole("button", { name: /^Change theme/ }).click();
+  if (!await p.locator(".theme-picker-popover").isVisible()) await p.locator(".theme-toggle").click();
 }
 async function choose(p, name, mode) {
   await open(p);
@@ -75,7 +75,7 @@ async function contrast(p) {
     canvas.width = canvas.height = 1;
     const rgba = value => { ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = value; ctx.fillRect(0, 0, 1, 1); return [...ctx.getImageData(0, 0, 1, 1).data]; };
     const lum = c => c.slice(0, 3).map(x => { const s = x / 255; return s <= .04045 ? s / 12.92 : ((s + .055) / 1.055) ** 2.4; }).reduce((a, x, i) => a + x * [.2126, .7152, .0722][i], 0);
-    return ["body", ".creator-heading h2", ".creator-prompt p", ".type-card", ".creator-next", ".theme-picker-heading strong", ".theme-mode-option.is-selected", ".theme-mode-option:not(.is-selected)", ".theme-classic-description"].flatMap(selector => {
+    return ["body", "#workspace-title", "#creator-title", ".desk-heading p", ".material-mode-description", ".creator-footer-note", ".nav-item", ".type-card", ".creator-next", ".theme-picker-heading strong", ".theme-mode-option.is-selected", ".theme-mode-option:not(.is-selected)", ".theme-classic-description"].flatMap(selector => {
       const el = document.querySelector(selector);
       if (!el || !el.getClientRects().length) return [];
       let bg = el, color;
@@ -88,43 +88,50 @@ async function contrast(p) {
 }
 
 try {
-  const guest = await context();
+  const guest = await context({ dawnstudy_guest_theme_v1: "forest-dark" });
   const html = await (await guest.c.request.get(base)).text();
-  assert.match(html, /data-character="kuromi"/);
-  assert.match(html, /data-color-theme="kuromi-dark"/);
+  assert.match(html, /data-character="classic"/);
+  assert.match(html, /data-color-theme="classic-light"/);
   await guest.p.goto(base);
-  await guest.p.getByRole("button", { name: /^Change theme/ }).waitFor();
-  await themed(guest.p, "kuromi-dark");
-  await guest.p.screenshot({ path: join(artifacts, "kuromi-default-desktop.png"), fullPage: true, animations: "disabled" });
+  await guest.p.getByRole("button", { name: /sign in/i }).first().waitFor();
+  await themed(guest.p, "classic-light");
+  assert.equal(await guest.p.locator(".theme-toggle").count(), 0);
+  assert.equal(await guest.p.evaluate(() => localStorage.getItem("dawnstudy_guest_theme_v1")), "forest-dark");
+  await guest.p.screenshot({ path: join(artifacts, "guest-desktop.png"), fullPage: true, animations: "disabled" });
+
+  const signed = await context({ dawnstudy_session_v1: "theme-student", dawnstudy_theme_v1: "dark", dawnstudy_guest_theme_v1: "pompompurin-light" });
+  await signed.p.goto(base);
+  await signed.p.locator(".theme-toggle").waitFor();
+  await themed(signed.p, "kuromi-dark");
   const papers = new Set();
   for (const [id, name] of characters) for (const mode of ["light", "dark"]) {
-    await choose(guest.p, name, mode);
-    await themed(guest.p, `${id}-${mode}`);
-    assert.equal(await guest.p.evaluate(() => localStorage.getItem("dawnstudy_guest_theme_v1")), `${id}-${mode}`);
-    const colors = await guest.p.evaluate(() => ({ paper: getComputedStyle(document.documentElement).getPropertyValue("--paper").trim(), ink: getComputedStyle(document.body).color, accent: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() }));
+    await choose(signed.p, name, mode);
+    await themed(signed.p, `${id}-${mode}`);
+    assert.equal(await signed.p.evaluate(() => localStorage.getItem("dawnstudy_theme_v1")), `${id}-${mode}`);
+    const colors = await signed.p.evaluate(() => ({ paper: getComputedStyle(document.documentElement).getPropertyValue("--paper").trim(), ink: getComputedStyle(document.body).color, accent: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() }));
     papers.add(JSON.stringify(colors));
     if (["classic", "ocean", "forest", "sepia"].includes(id)) {
-      assert.equal(await guest.p.locator(".character-theme-mascot").count(), 0);
-      assert.equal(await guest.p.locator(".theme-trigger-avatar.ds-avatar").count(), 0);
-      assert.equal(await guest.p.locator(".theme-picker-popover .ds-avatar").count(), 0);
+      assert.equal(await signed.p.locator(".character-theme-mascot").count(), 0);
+      assert.equal(await signed.p.locator(".theme-trigger-avatar.ds-avatar").count(), 0);
+      assert.equal(await signed.p.locator(".theme-picker-popover .ds-avatar").count(), 0);
     }
-    const checks = await contrast(guest.p);
+    const checks = await contrast(signed.p);
     for (const check of checks) assert.ok(check.ratio >= 4.5, `${id}-${mode} ${check.selector} contrast ${check.ratio}`);
     metrics.push({ id: `${id}-${mode}`, colors, contrast: checks });
-    await noOverflow(guest.p);
-    await guest.p.keyboard.press("Escape");
-    await guest.p.screenshot({ path: join(artifacts, `${id}-${mode}.png`), fullPage: true, animations: "disabled" });
+    await noOverflow(signed.p);
+    await signed.p.keyboard.press("Escape");
+    await signed.p.screenshot({ path: join(artifacts, `${id}-${mode}.png`), fullPage: true, animations: "disabled" });
   }
   assert.equal(papers.size, 16);
-  await guest.p.reload();
-  await themed(guest.p, "forest-dark");
+  await signed.p.reload();
+  await themed(signed.p, "forest-dark");
   for (const width of [320, 390, 768, 1440]) {
-    await guest.p.setViewportSize({ width, height: 900 });
-    await open(guest.p);
-    await noOverflow(guest.p);
-    await guest.p.screenshot({ path: join(artifacts, `picker-${width}.png`), fullPage: true, animations: "disabled" });
-    await guest.p.keyboard.press("Escape");
-    assert.ok(await guest.p.getByRole("button", { name: /^Change theme/ }).evaluate(el => el === document.activeElement));
+    await signed.p.setViewportSize({ width, height: 900 });
+    await open(signed.p);
+    await noOverflow(signed.p);
+    await signed.p.screenshot({ path: join(artifacts, `picker-${width}.png`), fullPage: true, animations: "disabled" });
+    await signed.p.keyboard.press("Escape");
+    assert.ok(await signed.p.locator(".theme-toggle").evaluate(el => el === document.activeElement));
   }
   await guest.p.goto(`${base}/shared/theme-qa`);
   await guest.p.getByRole("heading", { name: "Shared biology" }).waitFor();
@@ -134,13 +141,10 @@ try {
   const sharedPaper = await guest.p.locator(".shared-shell").evaluate(el => getComputedStyle(el).backgroundColor);
   assert.equal(sharedPaper, "rgb(238, 245, 250)");
   await guest.p.goto(base);
-  await themed(guest.p, "cinnamoroll-light");
+  await themed(guest.p, "classic-light");
+  assert.equal(await guest.p.evaluate(() => localStorage.getItem("dawnstudy_guest_theme_v1")), "cinnamoroll-light");
   await guest.c.close();
 
-  const signed = await context({ dawnstudy_session_v1: "theme-student", dawnstudy_theme_v1: "dark", dawnstudy_guest_theme_v1: "pompompurin-light" });
-  await signed.p.goto(base);
-  await signed.p.getByRole("button", { name: "Sign out", exact: true }).first().waitFor();
-  await themed(signed.p, "kuromi-dark");
   await choose(signed.p, "Hello Kitty", "light");
   await signed.p.waitForFunction(() => localStorage.getItem("dawnstudy_theme_v1") === "hello-kitty-light");
   await signed.p.waitForTimeout(250);
@@ -157,16 +161,17 @@ try {
   await signed.p.goto(base);
   await themed(signed.p, "ocean-dark");
   await signed.p.getByRole("button", { name: "Sign out", exact: true }).first().click();
-  await themed(signed.p, "pompompurin-light");
+  await themed(signed.p, "classic-light");
   await signed.p.reload();
-  await themed(signed.p, "pompompurin-light");
+  await themed(signed.p, "classic-light");
   await signed.c.close();
   const fresh = await context({ dawnstudy_theme_v1: "hello-kitty-dark" });
   await fresh.p.goto(base);
-  await themed(fresh.p, "kuromi-dark");
+  await themed(fresh.p, "classic-light");
   await fresh.c.close();
-  const legacy = await context({ dawnstudy_guest_theme_v1: "pochacco-dark" });
-  await legacy.p.goto(base);
+  const legacy = await context({ dawnstudy_guest_theme_v1: "pochacco-dark" }, 390);
+  await legacy.p.goto(`${base}/shared/theme-qa`);
+  await legacy.p.getByRole("heading", { name: "Shared biology" }).waitFor();
   await themed(legacy.p, "forest-dark");
   await open(legacy.p);
   await legacy.p.locator(".theme-picker-popover").getByRole("tab", { name: "Characters", exact: true }).click();

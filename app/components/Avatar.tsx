@@ -1,9 +1,11 @@
 "use client";
 import StudyMascot from "./StudyMascot";
 import { characterMotionStyle } from "./character-motion";
-import AnimeAvatar from "./AnimeAvatar";
-import ScreenAvatar from "./ScreenAvatar";
+import dynamic from "next/dynamic";
 import { findAnimeCharacter } from "../community/anime-companions";
+
+const AnimeAvatar = dynamic(() => import("./AnimeAvatar"));
+const ScreenAvatar = dynamic(() => import("./ScreenAvatar"));
 
 export default function Avatar({
   id = "cat",

@@ -107,14 +107,17 @@ try {
     while (await picker.locator(".avatar-grid button").count() < kpopCatalog.length) {
       await picker.getByRole("button", { name: "Show more icons", exact: true }).click();
     }
-    assert.equal(await picker.locator(".avatar-grid button").count(), kpopCatalog.length);
+    while (await picker.getByRole("button", { name: "Show more icons", exact: true }).count()) {
+    await picker.getByRole("button", { name: "Show more icons", exact: true }).click();
+  }
+  assert.equal(await picker.locator(".avatar-grid button").count(), kpopCatalog.length);
     await picker.getByRole("button", { name: "JISOO · BLACKPINK", exact: true }).click();
     await page.getByRole("button", { name: "Save profile", exact: true }).click();
     await page.getByText("Your profile is saved.", { exact: true }).waitFor();
     assert.equal(profile.avatar_id, "kpop-jisoo");
     await page.reload(); await page.waitForLoadState("networkidle");
     await openProfile();
-    assert.equal(await page.locator('.profile-avatar-button svg[data-character="kpop-jisoo"]').count(), 1);
+    assert.equal(await page.locator('.account-avatar svg[data-character="kpop-jisoo"]').count(), 1);
     assert.equal(await picker.getByRole("button", { name: "K-pop", exact: true }).getAttribute("aria-pressed"), "true");
     await page.setViewportSize({ width: 390, height: 844 });
     await picker.getByLabel("K-pop group", { exact: true }).selectOption("BTS");
@@ -125,7 +128,7 @@ try {
     assert.equal(profile.avatar_id, "kpop-rm");
     await page.reload(); await page.waitForLoadState("networkidle");
     await openProfile();
-    assert.equal(await page.locator('.profile-avatar-button svg[data-character="kpop-rm"]').count(), 1);
+    assert.equal(await page.locator('.account-avatar svg[data-character="kpop-rm"]').count(), 1);
     await page.locator(".buddy-menu-toggle").click();
     await page.getByRole("button", { name: "Open companion chat", exact: true }).click();
     await page.getByRole("button", { name: "Customize companion", exact: true }).click();
@@ -289,6 +292,7 @@ try {
       assert.ok((await option.getAttribute("title")).includes(artist.studyLine), `${artist.name} has original study encouragement`);
     }
   }
+  await picker.getByLabel("K-pop group", { exact: true }).selectOption("all");
   await picker.getByLabel("Search artists", { exact: true }).fill("Kim Namjoon");
   assert.equal(await picker.locator(".avatar-grid button").count(), 1);
   await picker.getByRole("button", { name: "RM · BTS", exact: true }).waitFor();
@@ -301,6 +305,9 @@ try {
   await picker.getByRole("button", { name: "K-pop", exact: true }).click();
   assert.equal(await picker.getByLabel("K-pop group", { exact: true }).inputValue(), "all");
   assert.equal(await picker.getByLabel("Search artists", { exact: true }).inputValue(), "");
+  while (await picker.getByRole("button", { name: "Show more icons", exact: true }).count()) {
+    await picker.getByRole("button", { name: "Show more icons", exact: true }).click();
+  }
   assert.equal(await picker.locator(".avatar-grid button").count(), kpopCatalog.length);
   await picker.getByLabel("K-pop group", { exact: true }).selectOption("BLACKPINK");
   await picker.getByRole("button", { name: "JISOO · BLACKPINK", exact: true }).click();
@@ -309,7 +316,7 @@ try {
   assert.equal(profile.avatar_id, "kpop-jisoo");
   await page.reload(); await page.waitForLoadState("networkidle");
   await openProfile();
-  assert.equal(await page.locator('.profile-avatar-button svg[data-character="kpop-jisoo"]').count(), 1);
+  assert.equal(await page.locator('.account-avatar svg[data-character="kpop-jisoo"]').count(), 1);
   assert.equal(await picker.getByRole("button", { name: "K-pop", exact: true }).getAttribute("aria-pressed"), "true");
   console.log("PASS separate K-pop category shows 4 BLACKPINK and 7 BTS artists; category switches clear stale group/search filters, and actual-artist profile selection survives reload.");
 
@@ -342,7 +349,7 @@ try {
   assert.equal(profile.avatar_id, "anime-gojo");
   await page.reload(); await page.waitForLoadState("networkidle");
   await openProfile();
-  assert.equal(await page.locator('.profile-avatar-button svg[data-character="anime-gojo"]').count(), 1);
+  assert.equal(await page.locator('.account-avatar svg[data-character="anime-gojo"]').count(), 1);
   console.log(`PASS all ${animeCatalog.length} individual anime face designs render with transparent SVG surroundings; search and saved selections work.`);
 
   for (const width of [320, 390, 768]) {
@@ -366,7 +373,7 @@ try {
   assert.equal(profile.avatar_id, "kpop-rm");
   await page.reload(); await page.waitForLoadState("networkidle");
   await openProfile();
-  assert.equal(await page.locator('.profile-avatar-button svg[data-character="kpop-rm"]').count(), 1);
+  assert.equal(await page.locator('.account-avatar svg[data-character="kpop-rm"]').count(), 1);
   await noOverflow();
   }
   await page.setViewportSize({ width: 390, height: 844 });

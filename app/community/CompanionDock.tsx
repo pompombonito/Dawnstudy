@@ -58,7 +58,9 @@ export default function CompanionDock({
   friends,
   signIn,
   generation,
+  focusMode = false,
 }: {
+  focusMode?: boolean;
   community: Community;
   friends: () => void;
   signIn: () => void;
@@ -126,7 +128,7 @@ export default function CompanionDock({
     setName(chosenName);
     setDraftId(chosenId);
     setDraftName(chosenName);
-    setQuiet(localStorage.getItem("dawnstudy_companion_quiet") === "true");
+    try { setQuiet(localStorage.getItem("dawnstudy_companion_quiet") === "true"); } catch { /* Optional preference. */ }
   }, [p?.companion_id, p?.companion_name]);
   useEffect(() => {
     setTurns([]);
@@ -145,10 +147,12 @@ export default function CompanionDock({
   }, [community.userId]);
   useEffect(() => {
     if (!historyReady) return;
-    sessionStorage.setItem(
-      `dawnstudy-companion-chat:${community.userId}`,
-      JSON.stringify(turns.slice(-24)),
-    );
+    try {
+      sessionStorage.setItem(
+        `dawnstudy-companion-chat:${community.userId}`,
+        JSON.stringify(turns.slice(-24)),
+      );
+    } catch { /* Session storage can be disabled or full. */ }
     const messages =
       bottom.current?.parentElement?.querySelectorAll<HTMLElement>(
         ".buddy-turn",
@@ -177,7 +181,7 @@ export default function CompanionDock({
     lastLineAt.current = null;
   }, [id]);
   useEffect(() => {
-    if (open || quiet || generationPresent) {
+    if (focusMode || open || quiet || generationPresent) {
       if (open) lastHoverAt.current = null;
       setBubble("");
       setBubbleSource("");
@@ -216,7 +220,7 @@ export default function CompanionDock({
       clearTimer();
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
-  }, [open, quiet, id, generationPresent]);
+  }, [open, quiet, id, generationPresent, focusMode]);
   useEffect(() => {
     if (!bubble) return;
     const dismiss = () => {

@@ -203,7 +203,7 @@ export default function SharedStudySetPage() {
 
   return <main className="shared-shell">
     <header className="shared-site-header">
-      <a className="shared-logo" href="/" aria-label="Dawnstudy home"><svg viewBox="0 0 42 42" aria-hidden="true"><path d="M6 27h30M9 33h24"/><path d="M11 25a10 10 0 0 1 20 0"/><path d="M21 5v4M7 11l3 3M35 11l-3 3M3 22h4M35 22h4"/></svg><span>dawn<strong>study</strong><small>Make learning stick.</small></span></a>
+      <a className="shared-logo" href="/" aria-label="Dawnstudy by Devon home"><svg viewBox="0 0 42 42" aria-hidden="true"><path d="M6 27h30M9 33h24"/><path d="M11 25a10 10 0 0 1 20 0"/><path d="M21 5v4M7 11l3 3M35 11l-3 3M3 22h4M35 22h4"/></svg><span>dawn<strong>study</strong><small>by Devon</small></span></a>
       <div className="shared-header-actions"><span className="shared-room-label"><Share2 size={15}/> A shared study room</span><ThemePicker value={theme} onChange={changeTheme}/><a className="shared-desk-link" href="/">My study desk <ArrowUpRight size={17}/></a></div>
     </header>
     {themeError && <p className="shared-theme-notice" role="status">{themeError}</p>}
@@ -256,6 +256,6 @@ export default function SharedStudySetPage() {
         <p className="shared-session-note">Saved on this device for this quiz session. The owner can turn this link off at any time.</p>
       </section>
     </div>}
-    <footer className="shared-site-footer"><span>Made for the next small breakthrough.</span><a href="/">dawnstudy <ArrowUpRight size={14}/></a></footer>
+    <footer className="shared-site-footer"><span>by Devon</span><a href="/">dawnstudy <ArrowUpRight size={14}/></a></footer>
   </main>;
 }

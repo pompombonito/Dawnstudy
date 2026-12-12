@@ -43,7 +43,7 @@ try {
     const page = await context.newPage();
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(base); await page.waitForLoadState("networkidle");
-    await page.getByRole("button", { name: "Import questionnaire", exact: true }).click();
+    await page.getByRole("button", { name: /^Import questionnaire/ }).click();
     assert.equal(await page.getByRole("button", { name: "Public website", exact: true }).isDisabled(), true);
     await page.locator('input[type="file"]').first().setInputFiles({ name: "quiz.txt", mimeType: "text/plain", buffer: Buffer.from("1. Which language uses std::cout?\nA. C#\nB. C++\nC. Java\nD. Python\nAnswer: B") });
     await page.getByRole("button", { name: "Choose practice" }).click();
@@ -60,7 +60,7 @@ try {
     assert.match(form, /name="use_web"\r\n\r\nfalse/);
     assert.deepEqual(await page.locator(".choice-option > span").allTextContents(), importedSet.items[0].options);
     await page.locator(".choice-option").first().click();
-    await page.getByText("Not quite. The correct answer is highlighted in green.").waitFor();
+    await page.getByText("Not quite. Correct answer: C++").waitFor();
     assert.deepEqual(await page.locator(".choice-correct > span").allTextContents(), ["C++"]);
     // Reopening a saved import must preserve both question and choice order.
     await page.reload(); await page.waitForLoadState("networkidle");

@@ -1,12 +1,16 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "./dawn-ui.css";
 import "./community/community.css";
 import "./character-themes.css";
 import "./classic-themes.css";
 import "./components/anime-motion.css";
+import "./workspace.css";
+import "./study-session.css";
 import CharacterMotion from "./components/CharacterMotion";
 import ApiHeartbeat from "./components/ApiHeartbeat";
 import { themeBootstrapScript } from "./community/themes";
+
+export const viewport: Viewport = { viewportFit: "cover", interactiveWidget: "resizes-content" };
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://dawnstudy.vercel.app"),
@@ -28,5 +32,5 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  return <html lang="en" data-theme="dark" data-character="kuromi" data-color-theme="kuromi-dark" suppressHydrationWarning><head><script dangerouslySetInnerHTML={{ __html: themeBootstrapScript }}/></head><body><ApiHeartbeat/><CharacterMotion/>{children}</body></html>;
+  return <html lang="en" data-theme="light" data-character="classic" data-color-theme="classic-light" suppressHydrationWarning><head><link rel="preload" href="/fonts/dm-sans.woff2" as="font" type="font/woff2" crossOrigin="anonymous"/><script dangerouslySetInnerHTML={{ __html: themeBootstrapScript }}/></head><body><ApiHeartbeat/><CharacterMotion/>{children}</body></html>;
 }

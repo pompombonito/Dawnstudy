@@ -135,7 +135,7 @@ async function open(signedIn, legacy = false) {
   });
   const page = await context.newPage();
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto("http://localhost:3033");
+  await page.goto(process.env.DAWNSTUDY_TEST_URL || "http://localhost:3033");
   await page.waitForLoadState("networkidle");
   await openChat(page);
   return { context, page };

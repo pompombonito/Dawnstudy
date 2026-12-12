@@ -1,0 +1,298 @@
+/* A single reading surface for cards, scheduled review and practice. */
+.study-view :is(.result-panel, .review-panel, .practice-panel) {
+  --session-gap: clamp(1rem, 2.1vw, 1.5rem);
+  --session-radius: var(--radius-control, 10px);
+  max-width: 56rem;
+  min-width: 0;
+  padding: clamp(1rem, 3.4vw, 2.25rem);
+  margin: 0 auto 1.5rem;
+  border-radius: var(--radius-panel, 16px);
+  box-shadow: none;
+  overflow-wrap: anywhere;
+}
+.study-view :is(.result-panel, .review-panel, .practice-panel) :focus-visible {
+  outline: 3px solid var(--teal);
+  outline-offset: 3px;
+  scroll-margin-block: 5rem;
+}
+.study-view .result-head { gap: .75rem; }
+.study-view .result-head h2 {
+  font-family: inherit;
+  margin: .125rem 0 .25rem;
+  font-size: clamp(1.2rem, 2.1vw, 1.625rem);
+  line-height: 1.3;
+  letter-spacing: -.025em;
+  text-wrap: balance;
+}
+.study-view .result-head p, .study-view .rating-prompt, .study-view .practice-progress,
+.study-view .incomplete-generation span, .study-view .quiz-coverage li,
+.study-view .practice-score small, .study-view .missed-card small {
+  color: var(--ink-soft);
+  font-size: .875rem;
+  line-height: 1.55;
+}
+.study-view :is(.result-kicker, .face-label, .flashcard-label) {
+  color: var(--ink-soft);
+  font-size: .75rem;
+  font-weight: 700;
+  letter-spacing: .065em;
+}
+.study-view .result-kicker { margin-bottom: .4rem; }
+.study-view .result-kicker > span, .study-view .result-panel .result-kicker, .study-view .choice-hint,
+.study-view .practice-question > .face-label, .study-view .dots { display: none; }
+.study-view .result-head .plain-icon, .study-view .share-link-row .plain-icon {
+  width: 44px;
+  height: 44px;
+  flex: none;
+}
+.study-view .set-action-row { gap: .5rem; margin-top: var(--session-gap); }
+.study-view .set-action-row .start-practice { margin-right: auto; }
+.study-view .set-action-row label {
+  flex-wrap: wrap;
+  min-width: 0;
+  color: var(--ink-soft);
+  font-size: .875rem;
+}
+:root[data-character][data-theme] .study-view :is(.set-action-row, .card-report-form, .matching-row, .practice-written) :is(select, input, textarea):not([type="radio"]):not([type="checkbox"]) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  border-radius: var(--session-radius);
+  border-color: color-mix(in srgb, var(--ink-soft) 70%, var(--card));
+  background: var(--card);
+  font-size: 1rem;
+}
+.study-view :is(.set-action-row, .card-report-form) select { padding-inline: .625rem; }
+.study-view :is(.action-button, .finish-test, .review-done, .control-button, .quiz-fullscreen-button,
+  .continue-generation-button, .check-answer-button, .share-revoke, .report-toggle, .resume-source-button) {
+  min-height: 44px;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: var(--session-radius);
+  font-weight: 600;
+  font-size: .875rem;
+  white-space: normal;
+  line-height: 1.35;
+}
+:root[data-character][data-theme] .study-view :is(.action-button, .quiz-fullscreen-button, .finish-test) {
+  background: var(--card);
+  border-color: var(--line);
+  color: var(--ink);
+}
+:root[data-character][data-theme] .study-view :is(.action-button:not(.start-practice), .quiz-fullscreen-button, .finish-test):hover:not(:disabled) {
+  background: var(--mint);
+  color: var(--ink);
+}
+:root[data-character][data-theme] .study-view :is(.control-button.next, .start-practice, .check-answer-button, .review-done,
+  .practice-panel > .finish-test, .practice-controls .finish-test:only-child, .card-report-form .action-button) {
+  background: var(--ui-primary, var(--accent));
+  color: var(--ui-on-primary, var(--on-accent));
+  border-color: transparent;
+}
+.study-view .share-link-row, .study-view .share-link-row a { font-size: .875rem; min-width: 0; }
+.study-view .incomplete-generation > div, .study-view .quiz-coverage li > * { min-width: 0; }
+.study-view .quiz-coverage summary { min-height: 44px; font-size: .875rem; }
+
+/* Keep question text and actions in reading order. Only flashcards flip. */
+:root[data-character][data-theme] .study-view :is(.study-card, .choice-study-face, .practice-question) {
+  min-height: 0;
+  padding: 0;
+  margin-top: var(--session-gap);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+:root[data-character][data-theme] .study-view .study-card {
+  border-top: 1px solid var(--line);
+  padding-top: var(--session-gap);
+}
+.study-view .card-number, .study-view .practice-timer {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  font-size: .875rem;
+  color: var(--ink);
+  letter-spacing: 0;
+  flex: none;
+}
+.study-view .choice-study-face .face-label { letter-spacing: .035em; }
+:root[data-character][data-theme] .study-view .study-card .choice-study-face { margin-top: .875rem; }
+.study-view .face-label { margin-bottom: .5rem; }
+.study-view .choice-study-face :is(.face-label, .face-question) {
+  align-self: flex-start;
+  text-align: left;
+}
+.study-view .face-question, .study-view .practice-question h3 {
+  font-family: inherit;
+  max-width: 100%;
+  margin: 0;
+  font-size: clamp(1.0625rem, 1.65vw, 1.25rem);
+  font-weight: 600;
+  line-height: 1.55;
+  letter-spacing: -.015em;
+  text-wrap: pretty;
+}
+.study-view button.study-face {
+  min-height: clamp(13rem, 32svh, 24rem);
+  margin-top: 1rem;
+  padding: var(--session-gap);
+  border-radius: var(--session-radius);
+}
+.study-view button.study-face .face-question { font-size: clamp(1.2rem, 2vw, 1.5rem); }
+:root[data-character][data-theme] .study-view button.study-face.is-revealed { background: var(--mint); }
+.study-view button.study-face .tap-hint { position: static; margin-top: 1.25rem; font-size: .875rem; color: var(--ink-soft); }
+.study-view .choice-options, .study-view .practice-choices {
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: 1rem;
+  gap: .5rem;
+}
+:root[data-character][data-theme] .study-view :is(.choice-option, .practice-choice) {
+  gap: .75rem;
+  min-width: 0;
+  min-height: 52px;
+  padding: .625rem .875rem;
+  border-radius: var(--session-radius);
+  color: var(--ink);
+  font-size: 1rem;
+  line-height: 1.5;
+  transform: none;
+}
+.study-view :is(.choice-option, .practice-choice) > span { flex: 1; min-width: 0; }
+:root[data-character][data-theme] .study-view :is(.choice-option, .practice-choice) i {
+  border: 1px solid color-mix(in srgb, var(--ink) 58%, var(--card));
+  border-radius: 6px;
+  background: var(--field);
+  font-size: .875rem;
+  font-weight: 700;
+}
+:root[data-character][data-theme] .study-view .choice-option.choice-correct i { border-color: var(--success); }
+:root[data-character][data-theme] .study-view .choice-option.choice-wrong i { border-color: var(--danger); }
+:root[data-character][data-theme] .study-view :is(.choice-option, .practice-choice).selected i {
+  background: var(--ink);
+  color: var(--card);
+}
+.study-view :is(.choice-option, .practice-choice).selected::after { content: "✓"; font-weight: 700; }
+.study-view .choice-option.choice-wrong::after { content: "×"; color: var(--danger); font-size: 1.25rem; }
+.study-view .choice-feedback { text-align: left; font-size: 1rem; font-weight: 600; }
+.study-view .choice-feedback.wrong { color: var(--danger); }
+.study-view .matching-row, .study-view .practice-written, .study-view .card-report-form label {
+  min-width: 0;
+  font-size: .9375rem;
+  color: var(--ink-soft);
+}
+.study-view .matching-row { padding: .625rem 0; background: transparent; border: 0; }
+.study-view .practice-written { margin: 1rem 0 0; max-width: none; }
+.study-view .check-answer-button { align-self: flex-start; margin-top: .875rem; }
+.study-view .material-citations, .study-view .material-citations strong, .study-view .source-links {
+  color: var(--ink-soft);
+  font-size: .8125rem;
+}
+.study-view .material-citations span { min-width: 0; padding: 0; background: none; border: 0; }
+.study-view .material-citations span + span::before { content: "· "; }
+.study-view .answer-explanation {
+  margin-top: 1rem;
+  padding-inline-start: .875rem;
+  border-inline-start: 3px solid var(--teal);
+  font-size: 1rem;
+  line-height: 1.65;
+  color: var(--ink);
+}
+.study-view .answer-explanation :is(.answer-import-notices, .answer-rationale) > strong { font-size: .875rem; }
+.study-view .answer-import-notices { font-size: .875rem; }
+.study-view .rating-row { gap: .5rem; margin-top: .75rem; }
+.study-view .rating-row button { min-width: 0; border-radius: var(--session-radius); font-size: .9375rem; padding: .625rem; }
+.study-view .rating-row small { color: var(--ink-soft); font-size: .8125rem; }
+.study-view .card-report-wrap { margin-top: .5rem; padding-top: 0; border: 0; }
+.study-view .report-toggle { color: var(--ink-soft); font-size: .8125rem; }
+.study-view .report-toggle:hover { text-decoration: underline; text-underline-offset: .2em; }
+.study-view .study-controls, .study-view .practice-controls {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-size: .875rem;
+  gap: .75rem;
+}
+.study-view .study-progress-meter {
+  display: block;
+  min-width: 0;
+  width: 24%;
+  max-width: 12rem;
+  height: .375rem;
+  overflow: hidden;
+  border: 0;
+  border-radius: 1em;
+  background: var(--line);
+  accent-color: var(--teal);
+}
+.study-view .study-progress-meter::-webkit-progress-bar { background: var(--line); }
+.study-view .study-progress-meter::-webkit-progress-value { background: var(--teal); }
+.study-view .study-progress-meter::-moz-progress-bar { background: var(--teal); }
+
+/* Practice, fullscreen and scored results use the same prompt hierarchy. */
+.study-view .practice-panel:fullscreen {
+  height: 100dvh;
+  max-width: none;
+  margin: 0;
+  padding: max(1rem, env(safe-area-inset-top)) max(1rem, calc(50vw - 26rem), env(safe-area-inset-left), env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom));
+  border-radius: 0;
+}
+.study-view .practice-timer {
+  margin-top: 1rem;
+  padding: .75rem 0;
+  border-width: 1px 0;
+  border-radius: 0;
+  background: transparent;
+}
+.study-view .practice-score { padding: 1rem; flex-wrap: wrap; gap: .5rem 1.5rem; border-radius: var(--session-radius); }
+.study-view .practice-score > strong { font-family: inherit; color: var(--ink); font-size: 2rem; }
+.study-view .practice-score > strong span { color: var(--ink-soft); font-size: 1.25rem; }
+.study-view .missed-list { grid-template-columns: minmax(0, 1fr); gap: 0; }
+.study-view .missed-card {
+  min-width: 0;
+  padding: 1.25rem 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  font-size: 1rem;
+}
+.study-view .practice-answer-status { color: var(--danger); font-size: .875rem; }
+.study-view .practice-answer-correct .practice-answer-status { color: var(--success); }
+.study-view .missed-source { margin-top: .75rem; }
+
+@media (max-width: 700px) {
+  .study-view :is(.result-panel, .practice-panel, .review-panel) { padding: 1rem; }
+  .study-view .set-action-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .study-view .set-action-row label { grid-column: 1 / -1; justify-content: space-between; }
+  .study-view .set-action-row select { flex: 1; }
+  .study-view .set-action-row .action-button { height: 100%; padding: .5rem; margin: 0; }
+  .study-view .set-action-row .start-practice:nth-last-child(3) { grid-column: 1 / -1; }
+  .study-view .practice-panel > .result-head { flex-wrap: nowrap; }
+  .study-view .practice-panel > .result-head > div:first-child { flex-basis: auto; }
+  .study-view .practice-head-actions { flex: none; flex-wrap: nowrap; width: auto; gap: .25rem; }
+  .study-view .quiz-fullscreen-button { width: 44px; }
+  .study-view .quiz-fullscreen-button span { display: none; }
+  .study-view .practice-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .5rem;
+  }
+  .study-view .practice-controls > div { display: contents; }
+  .study-view .practice-controls > span { order: 0; grid-row: 2; text-align: left; }
+  .study-view .practice-controls .finish-test:not(:only-child) { grid-area: 2 / 2; }
+  .study-view .practice-controls .finish-test:only-child { grid-area: 1 / 2; }
+  .study-view .practice-controls .control-button, .study-view .study-controls .control-button { padding-inline: .625rem; }
+  :root[data-character][data-theme] .study-view :is(.choice-option, .practice-choice) { padding-inline: .625rem; }
+  .study-view .rating-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .study-view .study-controls { gap: .5rem; }
+  .study-view .study-controls .control-button { flex: 1 0 auto; }
+}
+@media (max-width: 390px) {
+  .study-view :is(.result-panel, .practice-panel, .review-panel) { padding-inline: .75rem; }
+  .study-view .set-action-row .action-button { font-size: .8125rem; padding-inline: .375rem; }
+  .study-view .study-progress-meter { display: none; }
+  .study-view .practice-panel > .result-head { flex-wrap: wrap; }
+  .study-view .practice-head-actions { width: 100%; justify-content: space-between; }
+  .study-view .quiz-fullscreen-button { width: auto; }
+  .study-view .quiz-fullscreen-button span { display: inline; }
+}

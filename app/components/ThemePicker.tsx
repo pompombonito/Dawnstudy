@@ -137,9 +137,9 @@ export default function ThemePicker({
           aria-haspopup="dialog"
           aria-expanded={open}
           aria-controls={`theme-picker-${id}`}
-          aria-label={`Change theme. Current: ${family.name}, ${selected.mode} mode`}
           title={`${family.name} · ${selected.mode === "light" ? "Light" : "Dark"}`}
         >
+          <span className="assistive-only">Change theme</span>
           <ThemeEmblem family={selected.character} className="theme-trigger-avatar" />
           <span className="theme-picker-current">
             <span className="theme-picker-current-character">{family.name}</span>
