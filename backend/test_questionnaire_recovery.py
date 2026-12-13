@@ -50,6 +50,19 @@ class QuestionnaireRecoveryTests(unittest.TestCase):
             **kwargs,
         )
 
+    def test_short_text_batches_split_on_fallback_without_repeating_completions(self):
+        calls = []
+        primary = model("gemini", "gemini-3.5-flash-lite")
+        def attempt(choice, batch):
+            calls.append(len(batch))
+            if choice == primary:
+                return {"1": batch[0]}, {}, SimpleNamespace(status=429, retry_after=90, model_scoped_quota=True)
+            self.assertNotIn("1", [row["number"] for row in batch])
+            return {row["number"]: row for row in batch}, {}, None
+        result, *_ = self.run_completion(records(16), [primary, model()], attempt)
+        self.assertEqual(len(result), 16)
+        self.assertEqual(calls, [16, 8, 7])
+
     def test_third_minute_quota_reset_does_not_end_a_durable_import(self):
         calls = []
         def attempt(_choice, batch):

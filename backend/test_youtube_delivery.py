@@ -33,6 +33,8 @@ SUGARS = {
 
 class YouTubeDeliveryTests(unittest.TestCase):
     def setUp(self):
+        import gemini_capacity
+        self.enterContext(patch.object(gemini_capacity, "budget", gemini_capacity.Budget()))
         self.fixture = delivery.DeliveryTests(methodName="runTest")
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
@@ -145,15 +147,39 @@ class YouTubeDeliveryTests(unittest.TestCase):
         self.assertEqual(job["result"]["items"][0]["source_refs"], ["YouTube captions · 00:25"])
         self.reader.assert_not_called()
 
+    def test_recall_of_lecture_order_is_replaced_while_good_cards_survive(self):
+        trivia = dict(LIGHT, question="What is the initial step performed on R1 after introducing "
+                                     "the network topology in the CCNA 200–301 lab series?")
+        self.provider.side_effect = [completion(trivia, SUGARS), completion(LIGHT)]
+        job = self.submit(2)
+        self.assertEqual(job["status"], "complete", job)
+        self.assertEqual([item["question"] for item in job["result"]["items"]],
+                         [SUGARS["question"], LIGHT["question"]])
+        self.assertEqual(self.reader.call_count, 1)
+        self.assertEqual(self.provider.call_count, 2)
+        self.assertIn("exactly 1 distinct", self.provider.call_args.kwargs["payload"]["messages"][0]["content"])
+
     def test_insufficient_source_is_not_mistaken_for_a_quota_reset(self):
         self.provider.side_effect = [completion(LIGHT)] + [completion(insufficient=True)] * 10
         job = self.submit(3)
         self.assertEqual(job["status"], "complete", job)
         result = job["result"]
         self.assertTrue(result["incomplete"])
+        self.assertEqual(self.provider.call_count, 3)
         self.assertEqual(len(result["items"]), 1)
         self.assertEqual(result["requested_count"], 3)
         self.assertIn("distinct questions", " ".join(result["notices"]))
+        self.assertFalse(delivery.ManualTimer.pending)
+
+    def test_all_sections_get_a_second_check_before_reporting_exhaustion(self):
+        self.reader.return_value = video_response([
+            {"start_seconds": 60*i, "notes": f"Subject {i} " + "Long introductory remarks. " * 115}
+            for i in range(5)])
+        self.provider.return_value = completion(insufficient=True)
+        job = self.submit(2)
+        self.assertEqual(job["status"], "error", job)
+        self.assertEqual(job["error_status"], 422)
+        self.assertEqual(self.provider.call_count, 10)
         self.assertFalse(delivery.ManualTimer.pending)
 
     def test_later_source_section_is_tried_when_first_cannot_support_questions(self):

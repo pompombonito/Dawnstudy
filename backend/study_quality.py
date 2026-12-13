@@ -3,20 +3,9 @@ import re
 
 
 QUESTION_QUALITY_INSTRUCTIONS = (
-    "Test knowledge of the subject, not the layout or contents list of the source. "
-    "Every question must make sense without opening the original document. "
-    "Never ask which item is listed, mentioned, shown, or found on a particular page, "
-    "slide, chapter, table, or in the uploaded material; never ask for page numbers, "
-    "file names, or document navigation. Put page/slide citations only in source_refs, "
-    "never in the question or answer choices. For example, 'Which antiviral agent is "
-    "listed on page 465?' is unacceptable. Instead test a specific property, mechanism, "
-    "distinction, or application explicitly supported by the source. If the source only "
-    "contains a list, test a meaningful supported definition or relationship, or choose "
-    "another concept; do not invent facts to turn a list into a clinical scenario. "
-    "For single-answer questions, confirm that exactly one option satisfies the entire "
-    "stem. Do not use a broad category question when two options belong to that category. "
-    "At medium/hard difficulty, prefer plausible options from the same conceptual "
-    "category; distinguish them using a supported property rather than unrelated items."
+    "Test a supported property, distinction, process or application, not the layout, "
+    "lists or location of the source. Each question must stand alone without a page, "
+    "timestamp or unseen visual. Never invent facts, examples or citations."
 )
 
 _LOCATION = re.compile(
@@ -39,6 +28,19 @@ _NAVIGATION = re.compile(
 )
 
 
+_PRESENTATION = re.compile(
+    r"\b(?:presenter|speaker|instructor|narrator|lecturer|tutorial|walkthrough|video|"
+    r"lab (?:series|demo|exercise)|demonstration|after introducing|in (?:this|the) lab)\b", re.I)
+_ORDER = re.compile(
+    r"\b(?:initial|first|second|third|next|last|final|then|after|before|follow(?:s|ed|ing)|"
+    r"preced(?:es|ed|ing)|immediately|begin(?:s)? with|at the start)\b", re.I)
+_OBSERVED_STEP = re.compile(
+    r"\b(?:initial|first|next|last|final) (?:step|action|task|command)\s+(?:was |is )?"
+    r"(?:performed|taken|shown|entered|executed|demonstrated|done)\b"
+    r"|\b(?:was|were)\b.{0,60}\b(?:configured|shown|introduced|demonstrated|executed|typed) "
+    r"(?:first|next|last)\b", re.I)
+
+
 def is_source_lookup_question(question: str) -> bool:
     """Catch explicit source-location trivia, without banning topic references.
 
@@ -47,4 +49,24 @@ def is_source_lookup_question(question: str) -> bool:
     that could change the question's meaning or correct answer.
     """
     text = re.sub(r"\s+", " ", question).strip()
-    return bool(_LOCATION.search(text) or _SOURCE_LOOKUP.search(text) or _NAVIGATION.search(text))
+    return bool(_LOCATION.search(text) or _SOURCE_LOOKUP.search(text) or _NAVIGATION.search(text)
+                or _OBSERVED_STEP.search(text)
+                or (_PRESENTATION.search(text) and _ORDER.search(text)
+                    and not re.match(r"^(?:why|what (?:would|will|happens|must)|which .{1,50} must)\b", text, re.I)))
+
+
+_SUPERLATIVE = re.compile(
+    r"\b(?:fastest|slowest|strongest|weakest|largest|smallest|highest|lowest|greatest|longest|shortest)\b",
+    re.I,
+)
+_PAIR = re.compile(r"\b\w+er\s+(?:in\s+\w+\s+)?than\b", re.I)
+_LIMITED = re.compile(r"\b(?:between|of the two|of these two|which of (?:these|the following)|compared with)\b", re.I)
+
+
+def overstates_comparison(item):
+    """A single pairwise comparison cannot establish an unqualified extreme."""
+    evidence = item.get("source_evidence", "")
+    question = item["question"]
+    return bool(not item.get("statement_combinations")
+                and _SUPERLATIVE.search(question) and not _LIMITED.search(question)
+                and _PAIR.search(evidence) and not _SUPERLATIVE.search(evidence))

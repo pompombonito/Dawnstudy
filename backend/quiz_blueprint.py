@@ -171,8 +171,12 @@ def _phrases(words):
     return set(zip(words, words[1:]))
 
 
-def grounded_candidates(candidates, excerpt):
-    """Require every quote in the current excerpt and derive its actual section."""
+def grounded_candidates(candidates, excerpt, *, require_section=True):
+    """Derive section labels from verified quotes. TOS and video require every match.
+
+    Ordinary notes may also use unlabeled material and enabled web excerpts.
+    These go through the same provider quote checks but receive no page label.
+    """
     blocks = [(label, normalize_evidence(body))
               for label, body in re.findall(r"(?ms)^\[SOURCE: ([^\]]+)\]\s*(.*?)(?=^\[SOURCE: |\Z)", excerpt)]
     for item in candidates:
@@ -180,13 +184,12 @@ def grounded_candidates(candidates, excerpt):
         refs = []
         for quote in evidence:
             if not isinstance(quote, str) or len(quote.strip()) < 12:
-                break
+                continue
             normalized = normalize_evidence(quote)
             match = next((label for label, body in blocks if normalized and normalized in body), None)
-            if match is None:
-                break
-            refs.append(match)
-        else:
+            if match is not None:
+                refs.append(match)
+        if not require_section or len(refs) == len(evidence):
             yield {**item, "source_refs": list(dict.fromkeys(refs))}
 
 

@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import requests
+import gemini_capacity
 from fastapi import HTTPException
 from youtube_transcript_api import RequestBlocked, TranscriptsDisabled
 from youtube_material import CaptionSession, YouTubeTemporarilyUnavailable, extract, video_id, _output_text
@@ -37,6 +38,7 @@ def video_response(segments, *, status="completed"):
 
 class YouTubeTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(gemini_capacity, "budget", gemini_capacity.Budget()))
         self.enterContext(patch.dict(os.environ, {"GEMINI_API_KEY": "test", "YOUTUBE_GEMINI_MODEL": ""}))
         self.tracks = self.enterContext(patch("youtube_material.YouTubeTranscriptApi.list", return_value=[]))
         self.post = self.enterContext(patch("youtube_material.requests.post", return_value=video_response([])))
@@ -122,11 +124,25 @@ class YouTubeTests(unittest.TestCase):
             "@type": "type.googleapis.com/google.rpc.QuotaFailure",
             "violations": [{"quotaDimensions": {"model": "gemini-3.5-flash-lite"}}],
         }]}}
-        self.post.side_effect = [quota, Mock(status_code=404),
+        self.post.side_effect = [quota, Mock(status_code=404), Mock(status_code=404),
                                  video_response([{"start_seconds": 0, "notes": LESSON}])]
         self.assertIn(LESSON, extract(SHORT)[0])
         self.assertEqual([c.kwargs["json"]["model"] for c in self.post.call_args_list],
-                         ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"])
+                         ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"])
+
+    def test_token_pressure_changes_processing_only_for_compatible_readers(self):
+        quota = Mock(status_code=429, headers={})
+        quota.json.return_value = {"error": {"details": [{
+            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+            "violations": [{"quotaDimensions": {"model": "gemini-3.5-flash-lite"},
+                            "quotaId": "GenerateContentInputTokensPerMinutePerModel"}],
+        }]}}
+        self.post.side_effect = [quota, Mock(status_code=404),
+                                 video_response([{"start_seconds": 0, "notes": LESSON}])]
+        self.assertIn(LESSON, extract(SHORT)[0])
+        videos = [c.kwargs["json"]["input"][0] for c in self.post.call_args_list]
+        self.assertNotIn("processing", videos[1])
+        self.assertEqual(videos[2]["processing"], "agentic")
 
     def test_unreadable_video_never_uses_page_text_prompt_or_refusal(self):
         self.tracks.side_effect = RequestBlocked(ID)
@@ -135,7 +151,7 @@ class YouTubeTests(unittest.TestCase):
         for response in (refusal, video_response([]), video_response([{"start_seconds": 0, "notes": LESSON}], status="failed"),
                          video_response([{"start_seconds": 0, "notes": "VIDEO_UNAVAILABLE " * 25}])):
             self.post.return_value = response
-            with self.assertRaises(HTTPException) as error:
+            with patch.object(gemini_capacity, "budget", gemini_capacity.Budget()), self.assertRaises(HTTPException) as error:
                 extract(SHORT)
             self.assertEqual(error.exception.status_code, 422)
             self.assertIn("transcript", error.exception.detail)

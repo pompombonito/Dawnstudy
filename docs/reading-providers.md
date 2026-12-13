@@ -16,6 +16,12 @@ Reviewed December 13, 2026. The public API lists configured models. The provider
 
 The default catalog excludes Google models with no quota, specialized live/audio/image services and the Antigravity managed agent. The agent and `openrouter:openrouter/free` remain available by explicit configuration. To use Mistral Large 4 on an eligible plan, include `mistral:mistral-large-4-0` in the server allowlist. A provider key alone does not opt in these routes.
 
+### Request budgets
+
+The server tracks separate [Google request and input-token limits](https://ai.google.dev/gemini-api/docs/rate-limits) for each model in [gemini_capacity.py](../backend/gemini_capacity.py). These settings reflect the supplied project dashboard. Update them if the project tier changes. Reservations are shared by concurrent generation jobs, including video reads. A rolling minute uses estimated input until Google returns usage. A video URL has unknown duration, so a single read may still exceed its estimate. A structured daily exhaustion response blocks the affected quota until Pacific midnight. The counters are local to one process and reset on restart. Other deployments and external calls can consume the same project quota.
+
+On routine fallback from Ollama or Gemini, the two Flash-Lite models and both Gemma routes run before the 20-request daily models. An explicit first choice still takes priority. Flashes can group up to 16 or 20 items with more source sections. Gemma keeps batches of four. Validation still checks the full question history and source evidence. Rejected cards leave a gap for the next batch. Imported questions keep their original wording and supplied explanations.
+
 Leave `AI_MODEL_ORDER` blank for the maintained defaults. The two exact former presets from Render and the example environment file migrate automatically. A custom list retains its membership, with the 2.5 Flash alias updated and configured Ollama prepended. See `GEMINI_FALLBACK_ORDER` and `DEFAULT_MODEL_ORDER` in [the backend](../backend/main.py) for the current order. There are no startup catalog calls. Keep the project on free plans if charges must be avoided. A free-tier model can still be billable on a paid account.
 
 ## Local Ollama setup

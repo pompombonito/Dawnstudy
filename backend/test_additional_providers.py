@@ -179,7 +179,7 @@ class AdditionalProviderTests(unittest.TestCase):
         with patch.dict(main.os.environ, environment, clear=True):
             self.assertEqual([model[0] for model in main.configured_ai_models()], ["groq:openai/gpt-oss-120b"])
 
-    def test_ollama_is_primary_and_gemini_fallbacks_keep_the_requested_sequence(self):
+    def test_ollama_is_primary_and_low_daily_quota_fallback_is_reserved(self):
         environment = {
             "OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
             "GEMINI_API_KEY": "gemini-test",
@@ -198,7 +198,10 @@ class AdditionalProviderTests(unittest.TestCase):
         ])
         self.assertEqual(selected, "ollama:qwen3:4b")
         ordered = main.fallback_order(models[0], models[1:])
-        self.assertEqual([model[0] for model in ordered], [model[0] for model in models])
+        self.assertEqual([model[0] for model in ordered], [
+            "ollama:qwen3:4b", "gemini:gemini-3.5-flash-lite", "gemini:gemini-3.1-flash-lite",
+            "groq:openai/gpt-oss-120b", "gemini:gemini-2.5-flash-lite",
+        ])
 
     def test_auto_starts_with_gemini_sequence_when_ollama_is_not_configured(self):
         environment = {
@@ -214,8 +217,8 @@ class AdditionalProviderTests(unittest.TestCase):
         self.assertEqual([model[0] for model in ordered], [
             "gemini:gemini-3.5-flash-lite",
             "gemini:gemini-3.1-flash-lite",
-            "gemini:gemini-2.5-flash-lite",
             "groq:openai/gpt-oss-120b",
+            "gemini:gemini-2.5-flash-lite",
         ])
 
     def test_explicit_newer_gemini_keeps_earlier_models_in_fallback(self):

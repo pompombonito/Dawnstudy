@@ -12,3 +12,4 @@ tessdata.eng==1.0.0
 google-auth>=2.0,<3.0
 youtube-transcript-api>=1.2,<2
 cryptography>=44,<51
+tzdata>=2025.1; sys_platform == "win32"

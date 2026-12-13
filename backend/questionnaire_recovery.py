@@ -53,8 +53,17 @@ cancellation; ordinary direct calls retain a finite request budget.
         checkpoint(dict(completions), list(used_models))
         progress("verified", len(completions), choice[4])
 
-    for offset in range(0, len(records), 8):
-        work = deque([records[offset:offset + 8]])
+    # Combine short text-only questions on high-context models. Keep image
+    # groups and matching exercises small, including after provider fallback.
+    offset = 0
+    while offset < len(records):
+        group = records[offset:offset + 16]
+        if (not models or models[0][1] != "gemini" or not models[0][2].startswith("gemini-")
+                or any(r.get("images") or r.get("matching_prompts") for r in group)
+                or sum(len(str(r)) for r in group) > 16_000):
+            group = group[:8]
+        offset += len(group)
+        work = deque([group])
         while work:
             cancelled()
             if expired():
@@ -121,6 +130,10 @@ cancellation; ordinary direct calls retain a finite request budget.
 
                 choice = choice_to_try
                 model_id, provider, model = choice[:3]
+                if len(batch) > 8 and (provider != "gemini" or not model.startswith("gemini-")):
+                    work.appendleft(batch[8:])
+                    batch = batch[:8]
+                    initial_batch_size = len(batch)
                 subset = eligible(batch, choice)
                 progress("generating", len(completions), choice[4])
                 verified, invalid, error = attempt(choice, subset)
