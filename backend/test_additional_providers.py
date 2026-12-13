@@ -7,6 +7,77 @@ from test_generation_limits import main
 
 
 class AdditionalProviderTests(unittest.TestCase):
+    def test_old_render_defaults_upgrade_without_enabling_paid_or_agent_routes(self):
+        keys = {f"{p}_API_KEY": "private-credential" for p in ("GEMINI", "GROQ", "OPENROUTER", "MISTRAL", "ZAI")}
+        for preset in ((), main.LEGACY_RENDER_ORDER, main.LEGACY_EXAMPLE_ORDER):
+            with self.subTest(preset=preset), patch.dict(main.os.environ, {
+                **keys, "AI_MODEL_ORDER": ",".join(preset),
+            }, clear=True):
+                public = main.get_ai_models()
+                self.assertNotIn("private-credential", json.dumps(public))
+                ids = [item["id"] for item in public["models"]]
+                self.assertEqual(ids, list(main.DEFAULT_MODEL_ORDER))
+                self.assertEqual(len(ids), len(set(ids)))
+                self.assertIn("gemini:gemini-4-hydrogen", ids)
+                self.assertIn("gemini:gemini-3-flash-preview", ids)
+                self.assertIn("gemini:gemma-4-31b-it", ids)
+                self.assertIn("gemini:gemma-4-26b-a4b-it", ids)
+                self.assertNotIn("gemini:gemini-2.5-flash", ids)
+                self.assertNotIn("openrouter:openrouter/free", ids)
+                self.assertFalse(any(item.startswith(("mistral:", "antigravity:")) for item in ids))
+                self.assertTrue(all(item.endswith(":free") for item in ids if item.startswith("openrouter:")))
+
+    def test_large_4_is_available_only_when_explicitly_enabled(self):
+        with patch.dict(main.os.environ, {"MISTRAL_API_KEY": "test"}, clear=True):
+            self.assertEqual(main.configured_ai_models(), [])
+            main.os.environ["AI_MODEL_ORDER"] = "mistral:mistral-large-4-0"
+            self.assertEqual(main.configured_ai_models()[0][2], "mistral-large-4-0")
+
+    def test_google_models_use_their_own_thinking_and_schema_settings(self):
+        schema = {"type": "object", "properties": {"items": {"type": "array"}}}
+        reply = Mock(ok=True, status_code=200)
+        reply.json.return_value = {"candidates": [{"content": {"parts": [
+            {"thought": True, "text": "ignore this"},
+            {"text": json.dumps({"items": [{"question": "Sample?", "answer": "Answer"}]})},
+        ]}}]}
+        for model in ("gemini-4-hydrogen", "gemini-3-flash-preview", "gemma-4-31b-it", "gemma-4-26b-a4b-it"):
+            with self.subTest(model=model), patch.object(main, "post_provider_json", return_value=reply) as post:
+                token = main._provider_images.set((("Slide 2", "data:image/png;base64,YQ=="),))
+                try:
+                    result = main.generate_with_provider("gemini", model, "test", "Read.", schema, 3500)
+                finally:
+                    main._provider_images.reset(token)
+                self.assertEqual(result["items"][0]["question"], "Sample?")
+                self.assertTrue(post.call_args.args[0].endswith("/" + model + ":generateContent"))
+                body = post.call_args.kwargs["payload"]
+                parts = body["contents"][0]["parts"]
+                self.assertEqual(parts[-1]["inlineData"]["data"], "YQ==")
+                config = body["generationConfig"]
+                self.assertNotIn("temperature", config)
+                if model.startswith("gemma-"):
+                    self.assertEqual(config["thinkingConfig"]["thinkingLevel"], "MINIMAL")
+                    self.assertNotIn("responseFormat", config)
+                    self.assertIn(json.dumps(schema), parts[0]["text"])
+                    self.assertLessEqual(main.generation_batch_size("gemini", model, 50), 4)
+                else:
+                    self.assertEqual(config["thinkingConfig"]["thinkingLevel"], "LOW")
+                    self.assertEqual(config["responseFormat"]["text"]["schema"], schema)
+
+    def test_new_openrouter_routes_require_schema_and_labeled_images(self):
+        for model in ("nvidia/nemotron-3.5-super-vl:free", "meta/muse-ember-1.1:free"):
+            with self.subTest(model=model), patch.object(main, "post_provider_json", return_value=self.response()) as post:
+                self.assertIn("openrouter:" + model, main.DEFAULT_MODEL_ORDER)
+                token = main._provider_images.set((("Slide 2", "data:image/png;base64,YQ=="),))
+                try:
+                    main.generate_with_provider("openrouter", model, "test", "Read.", {"type": "object"}, 1500)
+                finally:
+                    main._provider_images.reset(token)
+                body = post.call_args.kwargs["payload"]
+                self.assertEqual(body["model"], model)
+                self.assertTrue(body["provider"]["require_parameters"])
+                self.assertTrue(body["response_format"]["json_schema"]["strict"])
+                self.assertEqual(body["messages"][0]["content"][-1]["type"], "image_url")
+
     def response(self, status=200):
         response = Mock(ok=status == 200, status_code=status)
         response.json.return_value = ({"choices": [{"message": {"content": json.dumps({
@@ -120,9 +191,9 @@ class AdditionalProviderTests(unittest.TestCase):
             selected, _reason = main.choose_auto_model(models, 1_000, 30_000, 100)
         self.assertEqual([model[0] for model in models], [
             "ollama:qwen3:4b",
-            "gemini:gemini-2.5-flash-lite",
-            "gemini:gemini-2.5-flash",
+            "gemini:gemini-3.5-flash-lite",
             "gemini:gemini-3.1-flash-lite",
+            "gemini:gemini-2.5-flash-lite",
             "groq:openai/gpt-oss-120b",
         ])
         self.assertEqual(selected, "ollama:qwen3:4b")
@@ -138,12 +209,12 @@ class AdditionalProviderTests(unittest.TestCase):
         with patch.dict(main.os.environ, environment, clear=True):
             models = main.configured_ai_models()
             selected, _reason = main.choose_auto_model(models, 1_000, 30_000, 100)
-        self.assertEqual(selected, "gemini:gemini-2.5-flash-lite")
+        self.assertEqual(selected, "gemini:gemini-3.5-flash-lite")
         ordered = main.fallback_order(next(model for model in models if model[0] == selected), models)
         self.assertEqual([model[0] for model in ordered], [
-            "gemini:gemini-2.5-flash-lite",
-            "gemini:gemini-2.5-flash",
+            "gemini:gemini-3.5-flash-lite",
             "gemini:gemini-3.1-flash-lite",
+            "gemini:gemini-2.5-flash-lite",
             "groq:openai/gpt-oss-120b",
         ])
 

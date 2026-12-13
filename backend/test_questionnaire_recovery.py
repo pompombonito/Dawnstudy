@@ -25,6 +25,22 @@ class Deferred(Exception):
 
 
 class QuestionnaireRecoveryTests(unittest.TestCase):
+    def test_model_quota_or_access_denial_does_not_hide_another_google_model(self):
+        choices = [model("gemini", name) for name in ("gemini-4-hydrogen", "gemma-4-31b-it")]
+        for status in (403, 429, 401):
+            with self.subTest(status=status):
+                self.clock = [0.0]
+                calls = []
+                def attempt(choice, batch):
+                    calls.append(choice)
+                    if choice == choices[0]:
+                        return {}, {}, SimpleNamespace(status=status, retry_after=180, model_scoped_quota=True)
+                    return {row["number"]: row for row in batch}, {}, None
+                results, *_ = self.run_completion(records(1), choices, attempt)
+                self.assertEqual(calls, choices[:1] if status == 401 else choices)
+                self.assertEqual(len(results), 0 if status == 401 else 1)
+                self.assertEqual(self.clock[0], 0)
+
     def run_completion(self, rows, models, attempt, **kwargs):
         self.clock = getattr(self, "clock", [0.0])
         return complete_questionnaire_batches(

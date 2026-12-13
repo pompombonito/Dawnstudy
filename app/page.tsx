@@ -90,6 +90,43 @@ function rememberGeneration(userId: string, pending: PendingGeneration | null) {
 }
 const supportedFiles = new Set(["pdf", "pptx", "docx", "txt", "md", "png", "jpg", "jpeg", "webp"]);
 const maxFileBytes = 64 * 1024 * 1024;
+const maxPastedTranscript = 500_000;
+const youtubeHosts = new Set([
+  "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
+  "youtu.be", "youtube-nocookie.com", "www.youtube-nocookie.com",
+]);
+
+function youtubeVideoLink(value: string): string | null {
+  const text = value.trim();
+  try {
+    const url = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(text) ? text : "https://" + text);
+    if (!["https:", "http:"].includes(url.protocol) || url.port || url.username || url.password) return null;
+    const host = url.hostname.replace(/\.$/, "");
+    if (!youtubeHosts.has(host)) return null;
+    const shortPath = url.pathname.match(/^\/([\w-]{11})\/?$/);
+    const videoPath = url.pathname.match(/^\/(?:shorts|live|embed)\/([\w-]{11})\/?$/);
+    const id = host === "youtu.be" ? shortPath?.[1]
+      : url.pathname === "/watch" ? url.searchParams.get("v") : videoPath?.[1];
+    return id && /^[\w-]{11}$/.test(id) ? "https://www.youtube.com/watch?v=" + id : null;
+  } catch {
+    return null;
+  }
+}
+function MaterialCitations({ card, url }: { card: Card; url?: string }) {
+  if (!card.source_refs?.length) return null;
+  const video = url && youtubeVideoLink(url);
+  return <div className="material-citations"><strong>From your material</strong>
+    {card.source_refs.map(source => {
+      const time = video && source.match(/^(?:YouTube captions|AI-extracted YouTube notes) · ((?:\d+:)?[0-5]\d:[0-5]\d)$/);
+      if (!time) return <span key={source}>{source}</span>;
+      const seconds = time[1].split(":").reduce((sum, part) => sum * 60 + Number(part), 0);
+      return <a key={source} href={video + "&t=" + seconds + "s"} target="_blank" rel="noreferrer">
+        {source} <ExternalLink size={13} aria-hidden="true"/>
+      </a>;
+    })}
+  </div>;
+}
+
 const maxCombinedFileBytes = 80 * 1024 * 1024;
 const maxQuizBlueprintBytes = 10 * 1024 * 1024;
 const voicePersonas: { id: VoicePersona; name: string; rate: number; pitch: number }[] = [
@@ -227,6 +264,8 @@ export default function Home() {
   const [focusTopic, setFocusTopic] = useState("");
   const [sourceMode, setSourceMode] = useState<"file" | "website" | "youtube">("file");
   const [websiteUrl, setWebsiteUrl] = useState("");
+  const [transcript, setTranscript] = useState("");
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [finderTopic, setFinderTopic] = useState("");
   const [finderSubject, setFinderSubject] = useState("");
   const [finderTitle, setFinderTitle] = useState("");
@@ -684,7 +723,24 @@ export default function Home() {
     input.current?.click();
   }
 
+  function usePastedTranscript() {
+    const text = transcript.trim();
+    if ((text.match(/[\p{L}\p{N}]/gu) || []).length < 80) {
+      setError("Paste a transcript with enough spoken or written material for questions.");
+      return;
+    }
+    const source = youtubeVideoLink(websiteUrl);
+    const name = source ? `YouTube transcript ${source.slice(-11)}.txt` : "Video transcript.txt";
+    replaceFilesOnPick.current = true;
+    selectFiles([new File([text], name, { type: "text/plain" })]);
+    setPageRanges({});
+    setTranscript("");
+    setTranscriptOpen(false);
+  }
+
   function beginStudySet() {
+    setTranscript("");
+    setTranscriptOpen(false);
     setResult(null);
     setQuizBlueprintFile(null);
     setStatementCombinations(false);
@@ -828,7 +884,8 @@ export default function Home() {
     resetStudyAnswer(); resetReviewAnswer(); setReviewActive(false); setPracticeActive(false); setPracticeComplete(false); setShareUrl("");
     setFocusTopic(studySet.focus_topic || "");
     if (studySet.source_url) {
-      setSourceMode("website"); setWebsiteUrl(studySet.source_url); setWebsitePageRange(studySet.page_ranges?.["0"] || "");
+      setSourceMode(youtubeVideoLink(studySet.source_url) ? "youtube" : "website");
+      setWebsiteUrl(studySet.source_url); setWebsitePageRange(studySet.page_ranges?.["0"] || "");
     } else { setSourceMode("file"); setPageRanges(studySet.page_ranges || {}); }
     let synced = true;
     if (!data.id || data.persistence_error || legacyContinuation) {
@@ -959,6 +1016,30 @@ export default function Home() {
       return;
     }
     if (caught instanceof GenerationJobError && caught.terminal && !(caught instanceof GenerationJobMissingError)) {
+      const request = generationRequest.current;
+      const source = request?.fields.find(field => field.name === "source_url")?.value;
+      if (request && !request.base && caught.stage === "extracting" && typeof source === "string" && youtubeVideoLink(source)) {
+        // Restore the original options even if the job failed after a page reload.
+        const form = restoreGenerationForm(request);
+        const kind = types.find(({ id }) => id === form.get("format") && id !== "same_as_source");
+        const level = form.get("difficulty");
+        const tos = form.get("quiz_blueprint");
+        setInputMode("notes");
+        if (kind) setSelected(kind.id);
+        if (level === "easy" || level === "medium" || level === "hard") setDifficulty(level);
+        setQuestionCount(Number(form.get("question_count")) || 10);
+        setStatementCombinations(form.get("statement_combinations") === "true");
+        setQuizBlueprintFile(tos instanceof File ? tos : null);
+        setFocusTopic(String(form.get("focus_topic") || ""));
+        setIncludeImages(form.get("include_images") === "true");
+        setWeb(form.get("use_web") === "true");
+        setModelChoice(String(form.get("model") || "auto"));
+        setActiveView("study");
+        setSourceMode("youtube");
+        setWebsiteUrl(source);
+        setTranscriptOpen(true);
+        goToStep(0);
+      }
       await clearGenerationRecovery(userId);
       resetGenerationCancellation();
       rememberGeneration(userId, null); setGenerationStatus(null); setGenerationNeedsReconnect(false);
@@ -1135,13 +1216,18 @@ export default function Home() {
       return;
     }
     if (sourceMode === "file" && !files.length) { goToStep(0); setError("Choose at least one study material first."); return; }
-    if (sourceMode !== "file" && !websiteUrl.trim()) { goToStep(0); setError(sourceMode === "youtube" ? "Paste a public YouTube link first." : "Paste a public website link first."); return; }
+    const sourceUrl = sourceMode === "youtube" ? youtubeVideoLink(websiteUrl) : websiteUrl.trim();
+    if (sourceMode !== "file" && !sourceUrl) {
+      goToStep(0);
+      setError(sourceMode === "youtube" ? "Enter a public YouTube video link, or paste the transcript." : "Paste a public website link first.");
+      return;
+    }
     if (inputMode === "questionnaire") primeQuestionnaireMismatchSound();
     setBusy(true); setError(""); setNotice("");
     setGenerationStatus({ status: "queued", stage: "queued", message: "Joining the study queue…", completed: 0, requested: inputMode === "questionnaire" ? 0 : questionCount });
     const form = new FormData();
     if (sourceMode === "file") files.forEach((selectedFile) => form.append("files", selectedFile));
-    else form.append("source_url", websiteUrl.trim());
+    else if (sourceUrl) form.append("source_url", sourceUrl);
     form.append("input_mode", inputMode);
     form.append("format", selected); form.append("use_web", String(inputMode === "notes" && web));
     if (inputMode === "notes" && quizBlueprintFile) form.append("quiz_blueprint", quizBlueprintFile);
@@ -1154,7 +1240,7 @@ export default function Home() {
     form.append("difficulty", difficulty);
     const requestPageRanges = sourceMode === "file"
       ? Object.fromEntries(Object.entries(pageRanges).filter(([, value]) => value.trim()))
-      : websitePageRange.trim() ? { "0": websitePageRange.trim() } : {};
+      : sourceMode === "website" && websitePageRange.trim() ? { "0": websitePageRange.trim() } : {};
     form.append("page_ranges", JSON.stringify(requestPageRanges));
     form.append("focus_topic", inputMode === "notes" ? focusTopic.trim() : "");
     await runGeneration(form);
@@ -1251,6 +1337,8 @@ export default function Home() {
   }
 
   function signOut() {
+    setTranscript("");
+    setTranscriptOpen(false);
     if (authToken && community.data?.profile?.onboarded) void communityApi(authToken, "/presence", undefined, "DELETE").catch(() => {});
     libraryRequest.current?.abort();
     setLibraryQuery("");
@@ -1289,7 +1377,7 @@ export default function Home() {
     setStatementCombinations(false);
     setActiveView("study");
     if (normalizedSet.incomplete && !normalizedSet.source_url) setFiles([]);
-    setSourceMode(normalizedSet.source_url ? /(?:youtube\.com|youtu\.be)/i.test(normalizedSet.source_url) ? "youtube" : "website" : "file");
+    setSourceMode(normalizedSet.source_url ? youtubeVideoLink(normalizedSet.source_url) ? "youtube" : "website" : "file");
     if (normalizedSet.source_url) setWebsiteUrl(normalizedSet.source_url);
     setReviewActive(false); setPracticeActive(false); setPracticeComplete(false); setShareUrl(""); setResult({ ...normalizedSet, items: shuffleSavedItems(normalizedSet.items, normalizedSet.type) }); setSelected(normalizedSet.type); setCurrent(0); resetStudyAnswer(); resetReviewAnswer(); setPageRanges(normalizedSet.source_url ? {} : normalizedSet.page_ranges || {}); setWebsitePageRange(normalizedSet.source_url ? normalizedSet.page_ranges?.["0"] || "" : ""); setFocusTopic(normalizedSet.focus_topic || ""); setError(""); setNotice("");
     window.requestAnimationFrame(() => document.querySelector(".result-panel")?.scrollIntoView({ behavior: "auto", block: "start" }));
@@ -1764,7 +1852,35 @@ export default function Home() {
                 {pageSelectable && <label className="file-page-range">{extension === "pdf" ? "PDF pages" : "PowerPoint slides"} <span>(optional)</span><input value={pageRanges[String(index)] || ""} onChange={(event) => setPageRanges((old) => ({ ...old, [String(index)]: event.target.value }))} maxLength={120} placeholder="All pages, or 1-5, 8, 12-15"/></label>}
               </article>;
             })}</div>}
-          </section> : <section className="website-source-zone"><label htmlFor="website-source-url">{sourceMode === "youtube" ? "Public YouTube video" : "Public website link"}</label><div className="website-source-input"><Globe2 size={17}/><input id="website-source-url" type="url" inputMode="url" value={websiteUrl} onChange={(event) => setWebsiteUrl(event.target.value)} maxLength={2048} placeholder={sourceMode === "youtube" ? "https://www.youtube.com/watch?v=…" : "https://example.edu/biology/cell-division"}/><button type="button" onClick={() => setWebsiteUrl("")} disabled={!websiteUrl} aria-label="Clear website link"><X size={16}/></button></div><small>{sourceMode === "youtube" ? "Captions first, then video understanding if available. Public videos only; some videos cannot be read. Use the topic field to focus your quiz." : "Public pages only. Pages requiring sign-in will show a specific access message."}</small>{sourceMode !== "youtube" && <label className="file-page-range website-page-range">Pages <span>(optional, for direct PDF links)</span><input value={websitePageRange} onChange={(event) => setWebsitePageRange(event.target.value)} maxLength={120} placeholder="All pages, or 1-5, 8, 12-15"/></label>}</section>}
+          </section> : <section className="website-source-zone">
+            <label htmlFor="website-source-url">{sourceMode === "youtube" ? "Public YouTube video" : "Public website link"}</label>
+            <div className="website-source-input">
+              {sourceMode === "youtube" ? <Youtube size={17}/> : <Globe2 size={17}/>}
+              <input id="website-source-url" type="url" inputMode="url" value={websiteUrl}
+                onChange={(event) => setWebsiteUrl(event.target.value)} maxLength={2048}
+                placeholder={sourceMode === "youtube" ? "https://www.youtube.com/watch?v=…" : "https://example.edu/biology/cell-division"}/>
+              <button type="button" onClick={() => setWebsiteUrl("")} disabled={!websiteUrl} aria-label="Clear link"><X size={16}/></button>
+            </div>
+            {sourceMode === "youtube" ? <>
+              <small>When captions are missing, Dawnstudy automatically analyzes the public video’s audio and visuals.</small>
+              <details className="youtube-transcript" open={transcriptOpen} onToggle={event => setTranscriptOpen(event.currentTarget.open)}>
+                <summary>Use a transcript</summary>
+                <label htmlFor="youtube-transcript">Paste the transcript, including timestamps if available</label>
+                <textarea id="youtube-transcript" rows={6} value={transcript}
+                  onChange={event => setTranscript(event.target.value)}/>
+                {transcript.length > maxPastedTranscript && <small role="alert">This transcript exceeds 500,000 characters. Upload it as a text file to keep it intact.</small>}
+                <button type="button" className="upload-browse-button" disabled={!transcript.trim() || transcript.length > maxPastedTranscript} onClick={usePastedTranscript}>
+                  Use transcript as material
+                </button>
+              </details>
+            </> : <>
+              <small>Public pages only. Pages requiring sign-in will show a specific access message.</small>
+              <label className="file-page-range website-page-range">Pages <span>(optional, for direct PDF links)</span>
+                <input value={websitePageRange} onChange={(event) => setWebsitePageRange(event.target.value)}
+                  maxLength={120} placeholder="All pages, or 1-5, 8, 12-15"/>
+              </label>
+            </>}
+          </section>}
                     {inputMode === "notes" && <details className="scope-details quiz-blueprint-details">
                       <summary><span><FileText size={17}/> Table of Specifications (TOS) {quizBlueprintFile && <small>Added</small>}</span><ChevronDown size={16}/></summary>
                       <p className="quiz-blueprint-help">Add your instructor’s quiz plan as a PDF up to 10 MB. Its topics and weights guide the questions drawn from your study materials.</p>
@@ -1784,9 +1900,9 @@ export default function Home() {
                       <input type="checkbox" checked={statementCombinations} onChange={(event) => setStatementCombinations(event.target.checked)} aria-describedby="statement-combination-hint"/>
                       <span><strong>Statement combinations</strong><small id="statement-combination-hint">Read four numbered statements and choose one combination, such as “1 and 2 only.”</small></span>
                     </label>}
-                    {inputMode === "questionnaire" ? <p className="questionnaire-help">{selected === "same_as_source" ? "Keep multiple-choice and matching questions in their original formats. Extracted PDF figures stay with their questions." : "All imported questions · original wording and difficulty. Missing answers will be inferred and marked for review."}</p> : <div className="session-options"><label htmlFor="question-count">Questions<select id="question-count" value={questionCount} onChange={(event) => setQuestionCount(Number(event.target.value))}>{Array.from({ length: 20 }, (_, index) => (index + 1) * 10).map((count) => <option key={count} value={count}>{count} questions</option>)}</select></label><fieldset className="difficulty-choice"><legend>Difficulty</legend><div>{["easy", "medium", "hard"].map((level) => <button type="button" key={level} aria-pressed={difficulty === level} className={difficulty === level ? "selected" : ""} onClick={() => setDifficulty(level as "easy" | "medium" | "hard")}>{level}</button>)}</div></fieldset></div>}
+                    {inputMode === "questionnaire" ? <p className="questionnaire-help">{selected === "same_as_source" ? "Keep multiple-choice and matching questions in their original formats. Extracted PDF figures stay with their questions." : "All imported questions · original wording and difficulty. Missing answers will be inferred and marked for review."}</p> : <div className="session-options"><label htmlFor="question-count">Questions<select id="question-count" value={questionCount} onChange={(event) => setQuestionCount(Number(event.target.value))}>{[1, 3, 5, ...Array.from({ length: 20 }, (_, index) => (index + 1) * 10)].map((count) => <option key={count} value={count}>{count} {count === 1 ? "question" : "questions"}</option>)}</select></label><fieldset className="difficulty-choice"><legend>Difficulty</legend><div>{["easy", "medium", "hard"].map((level) => <button type="button" key={level} aria-pressed={difficulty === level} className={difficulty === level ? "selected" : ""} onClick={() => setDifficulty(level as "easy" | "medium" | "hard")}>{level}</button>)}</div></fieldset></div>}
                   </div>}
-                  {composerStep === 2 && <div className="creator-ready"><button className="edit-material" onClick={() => goToStep(0)}><ChevronLeft size={16}/>Edit material</button><div className="session-summary"><span className="summary-icon"><BookOpen size={25}/></span><div><strong>{useStatementCombinations ? "Statement combinations" : types.find((type) => type.id === selected)?.title}</strong><span>{inputMode === "questionnaire" ? "All imported questions · original wording" : <>{questionCount} questions <i/> {difficulty} difficulty</>}</span><small>{sourceMode === "file" ? files.length ? `${files.length} material${files.length === 1 ? "" : "s"} selected` : "Add your material in step 1" : websiteUrl.trim() ? sourceMode === "youtube" ? "YouTube video selected" : "Public website selected" : "Add a link in step 1"}{inputMode === "notes" && focusTopic ? ` · ${focusTopic}` : ""}</small>{inputMode === "notes" && quizBlueprintFile && <small className="quiz-blueprint-caption">TOS · {quizBlueprintFile.name}</small>}</div><button type="button" className="plain-icon" aria-label="Edit practice choices" onClick={() => goToStep(1)}><ArrowUpRight size={18}/></button></div><label className="model-choice-field" htmlFor="model-choice"><span><Cpu size={18}/> AI model</span><select id="model-choice" value={modelChoice} onChange={(event) => setModelChoice(event.target.value)}><option value="auto">Automatic</option>{models.map((model) => <option key={model.id} value={model.id}>{model.name} · {model.provider}</option>)}</select></label>{inputMode === "notes" && <div className="options-row generation-material-options"><button type="button" className={`web-toggle ${includeImages ? "on" : ""}`} aria-pressed={includeImages} onClick={() => setIncludeImages(!includeImages)}><span className="toggle-track"><span/></span><span><b>Include questions about images and diagrams</b><small>Use relevant figures from your material when available and keep them with their questions.</small></span><FileImage size={19}/></button><button type="button" className={`web-toggle ${web ? "on" : ""}`} aria-pressed={web} onClick={() => setWeb(!web)}><span className="toggle-track"><span/></span><span><b>Enrich with the web</b><small>Add relevant context and source links.</small></span><Globe2 size={19}/></button></div>}<details className="model-help-details"><summary>About generation <ChevronDown size={14}/></summary><p className="model-help">{inputMode === "questionnaire" ? "Imports preserve all recognized items, up to 200. AI is only used for missing answers or new choices. Supply an answer key for questions that need context. Ambiguous layouts or conflicting keys must be corrected before import." : <>Create up to 200 questions per set, with no daily generation limit. AI providers may still have their own usage limits. If a model is busy, another available model can help. Completed questions are saved, and partial sets can be continued.</>}</p></details></div>}
+                  {composerStep === 2 && <div className="creator-ready"><button className="edit-material" onClick={() => goToStep(0)}><ChevronLeft size={16}/>Edit material</button><div className="session-summary"><span className="summary-icon"><BookOpen size={25}/></span><div><strong>{useStatementCombinations ? "Statement combinations" : types.find((type) => type.id === selected)?.title}</strong><span>{inputMode === "questionnaire" ? "All imported questions · original wording" : <>{questionCount} {questionCount === 1 ? "question" : "questions"} <i/> {difficulty} difficulty</>}</span><small>{sourceMode === "file" ? files.length ? `${files.length} material${files.length === 1 ? "" : "s"} selected` : "Add your material in step 1" : websiteUrl.trim() ? sourceMode === "youtube" ? "YouTube video selected" : "Public website selected" : "Add a link in step 1"}{inputMode === "notes" && focusTopic ? ` · ${focusTopic}` : ""}</small>{inputMode === "notes" && quizBlueprintFile && <small className="quiz-blueprint-caption">TOS · {quizBlueprintFile.name}</small>}</div><button type="button" className="plain-icon" aria-label="Edit practice choices" onClick={() => goToStep(1)}><ArrowUpRight size={18}/></button></div><label className="model-choice-field" htmlFor="model-choice"><span><Cpu size={18}/> AI model</span><select id="model-choice" value={modelChoice} onChange={(event) => setModelChoice(event.target.value)}><option value="auto">Automatic</option>{models.map((model) => <option key={model.id} value={model.id}>{model.name} · {model.provider}</option>)}</select></label>{inputMode === "notes" && <div className="options-row generation-material-options"><button type="button" className={`web-toggle ${includeImages ? "on" : ""}`} aria-pressed={includeImages} onClick={() => setIncludeImages(!includeImages)}><span className="toggle-track"><span/></span><span><b>{sourceMode === "youtube" ? "Read the video’s visuals" : "Include questions about images and diagrams"}</b><small>{sourceMode === "youtube" ? "Try video analysis first for slides and demonstrations." : "Use relevant figures from your material when available and keep them with their questions."}</small></span><FileImage size={19}/></button><button type="button" className={`web-toggle ${web ? "on" : ""}`} aria-pressed={web} onClick={() => setWeb(!web)}><span className="toggle-track"><span/></span><span><b>Enrich with the web</b><small>Add relevant context and source links.</small></span><Globe2 size={19}/></button></div>}<details className="model-help-details"><summary>About generation <ChevronDown size={14}/></summary><p className="model-help">{inputMode === "questionnaire" ? "Imports preserve all recognized items, up to 200. AI is only used for missing answers or new choices. Supply an answer key for questions that need context. Ambiguous layouts or conflicting keys must be corrected before import." : <>Create up to 200 questions per set, with no daily generation limit. AI providers may still have their own usage limits. If a model is busy, another available model can help. Completed questions are saved, and partial sets can be continued.</>}</p></details></div>}
                 </div>
                 <div className="creator-footer"><span className="creator-footer-note">{composerStep === 0 ? (account ? null : "Sign in to create.") : <button type="button" className="creator-back" onClick={() => goToStep(composerStep - 1)}><ChevronLeft size={16}/> Back</button>}</span>{composerStep < 2 ? <button className="creator-next" type="button" onClick={() => goToStep(composerStep + 1)}>{composerStep === 0 ? "Choose practice" : "Review & create"}<ArrowRight size={18}/></button> : <button className="generate-button" onClick={generate} disabled={busy || continueBusy || generationNeedsReconnect}>{busy ? <><span className="spinner"/> Generating...</> : <>Create study set <ArrowRight size={18}/></>}</button>}</div>
               </section>
@@ -1840,7 +1956,7 @@ export default function Home() {
               {practiceScore === result.items.length && <p className="all-correct">You answered every question correctly.</p>}
               <div className="missed-list">{result.items.map((card, index) => {
                 const correct = isPracticeAnswerCorrect(card, result.type, practiceAnswers[index]);
-                return <article className={`missed-card ${correct ? "practice-answer-correct" : "practice-answer-wrong"}`} key={`${card.card_id || card.question}-${index}`}><strong>{index + 1}. {card.question}</strong><span className="practice-answer-status">{correct ? "Correct" : "Review this answer"}</span>{renderQuestionImages(card)}<p><b>Your answer:</b> {displayPracticeAnswer(practiceAnswers[index])}</p><p><b>Correct answer:</b> {displayCorrectAnswer(card)}</p><AnswerExplanation card={card} revealed/>{card.source_refs?.length ? <small className="missed-source">Source: {card.source_refs.join(", ")}</small> : null}</article>;
+                return <article className={`missed-card ${correct ? "practice-answer-correct" : "practice-answer-wrong"}`} key={`${card.card_id || card.question}-${index}`}><strong>{index + 1}. {card.question}</strong><span className="practice-answer-status">{correct ? "Correct" : "Review this answer"}</span>{renderQuestionImages(card)}<p><b>Your answer:</b> {displayPracticeAnswer(practiceAnswers[index])}</p><p><b>Correct answer:</b> {displayCorrectAnswer(card)}</p><AnswerExplanation card={card} revealed/>{result.source_url && youtubeVideoLink(result.source_url) ? <MaterialCitations card={card} url={result.source_url}/> : card.source_refs?.length ? <small className="missed-source">Source: {card.source_refs.join(", ")}</small> : null}</article>;
               })}</div>
               <button className="finish-test" onClick={() => { setPracticeActive(false); setPracticeComplete(false); }}>Back to study cards</button>
             </> : null}
@@ -1850,13 +1966,13 @@ export default function Home() {
             <div className="set-action-row"><label>Test pace<select value={practiceSecondsPerQuestion} onChange={(event) => setPracticeSecondsPerQuestion(Number(event.target.value))}><option value={0}>No timer</option><option value={20}>20 sec / question</option><option value={30}>30 sec / question</option><option value={45}>45 sec / question</option></select></label><button className="action-button start-practice" onClick={startPractice}><AlarmClock size={15}/> {practiceSecondsPerQuestion === 0 ? "Start practice" : "Start timed test"}</button>{result.items.some((card) => quizKind(card, result.type) !== "flashcards") && <button className="action-button" onClick={() => { if (result) setGameSet(result.id); navigateTo("games"); }}><Gamepad2 size={15}/> Play with friends</button>}<button className="action-button" onClick={() => void shareCurrentSet()} disabled={shareBusy}><Share2 size={15}/>{shareBusy ? "Working…" : "Share set"}</button></div>
             {(result.incomplete || explanationGaps > 0) && <div className="incomplete-generation"><div><strong>{result.items.length} of {Math.max(result.items.length, result.requested_count || 0)} questions {result.items.some(card => card.imported) ? "imported" : "generated"}{explanationGaps > 0 ? ` · ${explanationGaps} explanations pending` : ""}</strong><span>{result.quiz_blueprint
                   ? "Open Quiz coverage to see remaining topics. Continue with the original material to retry. If a topic needs more evidence, start a new quiz with the TOS and the additional readings."
-                  : result.source_url ? "Your generated questions are held. Continue from the same public webpage when ready."
+                  : result.source_url ? "Your questions are saved. Continue from the same link when ready."
                   : files.length ? "Your completed questions are kept. Use the original files to finish the remaining questions."
                   : "Re-select the original files to continue this set."}</span>{!result.source_url && files.length > 0 && <button type="button" className="resume-source-button" onClick={pickOriginalFiles}>Replace original files ({files.length} selected)</button>}</div><button className="continue-generation-button" disabled={continueBusy || busy || generationNeedsReconnect} onClick={() => { if (!files.length && !result.source_url) pickOriginalFiles(); else void continueGenerating(); }}>{continueBusy ? <><span className="spinner"/> Continuing…</> : <><Sparkles size={17}/> {!files.length && !result.source_url ? "Select original files" : explanationGaps > 0 && result.items.length >= (result.requested_count || result.items.length) ? "Complete explanations" : "Continue generating"}</>}</button></div>}
             {shareUrl && <div className="share-link-row"><span>Anyone with this link can view this set:</span><a href={shareUrl} target="_blank" rel="noreferrer">{shareUrl}</a><button className="plain-icon" title="Copy share link" onClick={() => { void navigator.clipboard.writeText(shareUrl).then(() => setNotice("Share link copied.")).catch(() => setNotice("Select and copy the share link above.")); }}><Copy size={15}/></button><button className="share-revoke" disabled={shareBusy} onClick={() => void turnOffShareLink(result.id)}>Turn off link</button></div>}
             <div className="study-card"><div className="study-card-top"><span className="flashcard-label">{currentCard.statement_combinations ? "STATEMENT COMBINATIONS" : quizTypeLabel(quizKind(currentCard, result.type)).toUpperCase()}</span><span className="card-number" aria-live="polite" aria-atomic="true">{String(current + 1).padStart(2,"0")} <i>/</i> {String(result.items.length).padStart(2,"0")}</span></div>
               {currentCard.answer_origin === "inferred" && <p className="import-review-note">AI-inferred answer · review for accuracy</p>}{renderQuestionImages(currentCard)}{renderCardInteraction(currentCard, result.type)}
-              {currentCard.source_refs?.length ? <div className="material-citations"><strong>From your material</strong>{currentCard.source_refs.map((source) => <span key={source}>{source}</span>)}</div> : null}
+              <MaterialCitations card={currentCard} url={result.source_url}/>
               <AnswerExplanation card={currentCard} revealed={revealed}/>
               {revealed && account && authToken && currentCard.card_id && <><div className="rating-prompt">How well did you recall it? Your answer schedules this card for another review.</div><div className="rating-row"><button disabled={reviewBusy} onClick={() => void gradeCurrentCard("again")}><b>Again</b><small>Hard to recall</small></button><button disabled={reviewBusy} onClick={() => void gradeCurrentCard("hard")}><b>Hard</b><small>With effort</small></button><button disabled={reviewBusy} onClick={() => void gradeCurrentCard("good")}><b>Good</b><small>Recalled it</small></button><button disabled={reviewBusy} onClick={() => void gradeCurrentCard("easy")}><b>Easy</b><small>Very easy</small></button></div></>}
               {currentCard.card_id && <div className="card-report-wrap">{reportedCards.includes(currentCard.card_id) ? <span className="report-sent"><Check size={14}/> Report received</span> : <button className="report-toggle" aria-expanded={reportingCard} onClick={() => setReportingCard(!reportingCard)}><Flag size={14}/> Report an issue with this card</button>}{reportingCard && !reportedCards.includes(currentCard.card_id) && <div className="card-report-form"><label>What should we review?<select value={reportReason} onChange={(event) => setReportReason(event.target.value)}>{reportReasons.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><textarea aria-label="Report details (optional)" value={reportNote} onChange={(event) => setReportNote(event.target.value)} maxLength={500} rows={2} placeholder="Optional note to help us check it"/><button className="action-button" disabled={reportBusy} onClick={() => void submitCardReport()}>{reportBusy ? "Sending…" : "Send report"}</button></div>}</div>}

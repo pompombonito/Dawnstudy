@@ -1,23 +1,24 @@
 # Optional reading services and additional providers
 
-Reviewed on November 5, 2026 against the linked official documentation. The community [Free-LLM directory](https://github.com/nejib1/Free-LLM#provider-directory) is a discovery list; it mixes renewable free allowances, evaluation access, promotions, and one-time credits.
+## Model review
 
-## Local-first generation and Gemini fallback
+Reviewed December 13, 2026. The public API lists configured models. The provider catalogs describe capabilities. Neither confirms spare account quota or a successful generation with the deployment key. The following choices use the project quota snapshot and provider documentation. Quotas can change.
 
-When `OLLAMA_BASE_URL` is configured, that local Ollama model is added as the first choice even if it is not in `AI_MODEL_ORDER`. The following Gemini IDs are then ordered before other configured providers:
-
-| Model selection ID | Availability notes |
+| Provider | Default behavior and reasons |
 | --- | --- |
-| `gemini:gemini-2.5-flash-lite` | Listed by Google; access is restricted for some accounts |
-| `gemini:gemini-2.5-flash` | Listed but deprecated/restricted; existing-user access only |
-| `gemini:gemini-3.1-flash-lite` | Listed by Google |
-| `gemini:gemini-3.5-flash-lite` | Listed by Google |
-| `gemini:gemini-3.6-flash` | Listed by Google |
-| `gemini:gemini-3.8-flash` | Listed by Google |
+| Ollama | Keep the existing configured local model first. No new download or tag change. |
+| Gemini | Prefer 3.5 and 3.1 Flash-Lite for routine batches. The supplied dashboard shows 500 daily requests each. [Gemini 4 Hydrogen](https://aistudio.google.com/docs/whats-new-gemini-4-hydrogen) supports structured outputs, video and low thinking. Its 20 daily requests make it a useful fallback. Keep 3.8 Flash, 3.6 Flash, 3 Flash Preview and 2.5 Flash-Lite for their nonzero allowances. Google restricts 2.5 Flash-Lite access and lists May 7, 2027 for 3.1 Flash-Lite shutdown. The [deprecation schedule](https://aistudio.google.com/docs/deprecations) says 2.5 Flash requests already route to 3.5 Flash-Lite, so saved selections use that ID directly. |
+| Gemma on Google | [Gemma 4 31B and 26B A4B](https://gemma.ai/deployment/gemini-api/) use the existing Gemini key. Both have [free access](https://aistudio.google.com/docs/pricing#gemma-4) and substantially more daily requests in this project. Their 16K TPM allowance warrants smaller batches. The app uses minimal thinking, includes the JSON contract and validates the result. These routes are independent of OpenRouter. |
+| Groq | Keep GPT-OSS 120B and 20B plus Qwen 3.8 27B. The [catalog](https://console.groq.com/docs/models) lists other general models as enterprise offerings. Speech and moderation models cannot replace a quiz generator. |
+| Z.ai | Keep the three [free Flash models](https://docs.z.ai/guides/overview/pricing) including 4.6V for vision. GLM-5.3-Flash has input and output charges. |
+| OpenRouter | Add [Nemotron 3.5 Super VL](https://openrouter.ai/nvidia/nemotron-3.5-super-vl:free) and [Muse Ember 1.1](https://openrouter.ai/meta/muse-ember-1.1:free) using explicit free IDs. Both advertise structured output and images in the [catalog](https://openrouter.ai/api/v1/models). Keep the two Gemma 4 free routes with JSON mode. The free router previously returned empty length-limited replies, so the default list uses named routes. These share account limits. |
+| Mistral | [Free mode excludes API calls](https://docs.mistral.ai/admin/billing-usage/usage-limits). Existing Mistral routes and [Large 4](https://docs.mistral.ai/models/mistral-large-4-0) require explicit configuration. Review billing first. [Medium 3.5](https://docs.mistral.ai/models) is deprecated with retirement scheduled for April 30, 2027. |
 
-These are real catalog IDs in the [Gemini API model catalog](https://ai.google.dev/gemini-api/docs/models), but listing an ID in code does not grant API access. Dawnstudy skips a model-specific 403 from either Gemini 2.5 model and continues to later Gemini models. Google may change account/region availability or deprecation timelines; verify the models exposed for the production API key before relying on them.
+The default catalog excludes Google models with no quota, specialized live/audio/image services and the Antigravity managed agent. The agent and `openrouter:openrouter/free` remain available by explicit configuration. To use Mistral Large 4 on an eligible plan, include `mistral:mistral-large-4-0` in the server allowlist. A provider key alone does not opt in these routes.
 
-The Antigravity entry is separate from the text-model IDs above. It uses Google's official [Antigravity managed-agent API](https://ai.google.dev/gemini-api/docs/antigravity-agent) via `antigravity:antigravity-preview-09-2026` and the existing `GEMINI_API_KEY`. The quota dashboard you shared reports 60 RPM, 100,000 TPM, and 100 RPD for this agent; the daily cap means it should be a fallback, not the primary engine for every request. This preview agent uses the Interactions API rather than OpenAI-compatible chat completions. Dawnstudy passes no `environment` and an empty tool list, so it is only asked to return the requested question JSON and isn't given web, code-execution, or filesystem tools. It has a longer per-call timeout (120 seconds).
+Leave `AI_MODEL_ORDER` blank for the maintained defaults. The two exact former presets from Render and the example environment file migrate automatically. A custom list retains its membership, with the 2.5 Flash alias updated and configured Ollama prepended. See `GEMINI_FALLBACK_ORDER` and `DEFAULT_MODEL_ORDER` in [the backend](../backend/main.py) for the current order. There are no startup catalog calls. Keep the project on free plans if charges must be avoided. A free-tier model can still be billable on a paid account.
+
+## Local Ollama setup
 
 `qwen3:4b` is the documented Dawnstudy default for Ollama. A 4B quantized model is a starting point for the RTX 3050 Ti / 16 GB laptop, not a guarantee of inference speed; keep local concurrency at one and monitor `ollama ps`/VRAM before changing it. Render cannot reach a laptop's loopback interface. Without a domain, the Windows guide describes a temporary Cloudflare Quick Tunnel through a shared-secret, loopback-only proxy (`OLLAMA_API_KEY`); its hostname rotates and it is for testing, not reliable production. A stable named Tunnel requires a domain you control and should use Cloudflare Access Service Auth. Credentials are sent only in server-side request headers, never model URLs or client code. See the [Windows setup guide](../ollama-server/README.md).
 
@@ -47,7 +48,7 @@ Set these in **Render → Dawnstudy API service → Environment**:
 | `VERCEL_AI_GATEWAY_API_KEY` | Vercel AI Gateway key; existing `AI_GATEWAY_API_KEY` is accepted when the primary name is blank |
 | `TYPHOON_API_KEY` | Typhoon key for text generation and OCR recovery; existing `TYPHOON_OCR_API_KEY` is accepted when the primary name is blank |
 
-`AI_MODEL_ORDER` is an allowlist and preference order. Only listed models with configured credentials are available for automatic selection, manual selection, or fallback, except that a configured `OLLAMA_BASE_URL` automatically prepends the chosen local model. Add a model ID to the variable to opt it in; newly supported models do not silently join an existing order. An unset or blank value uses the established model baseline, filtered to providers with credentials. No model-catalog requests occur during startup or health checks. Removing a provider key disables its models; Cloudflare requires both a valid Account ID and token.
+Add the IDs below to a custom `AI_MODEL_ORDER` alongside the other routes you want to keep. Removing a provider key disables its models. Cloudflare needs both a valid account ID and a token.
 
 ### Generation models
 

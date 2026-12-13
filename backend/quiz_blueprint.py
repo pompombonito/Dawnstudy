@@ -171,9 +171,23 @@ def _phrases(words):
     return set(zip(words, words[1:]))
 
 
-def _source_blocks(excerpt):
-    return [(label, normalize_evidence(body))
-            for label, body in re.findall(r"(?ms)^\[SOURCE: ([^\]]+)\]\s*(.*?)(?=^\[SOURCE: |\Z)", excerpt)]
+def grounded_candidates(candidates, excerpt):
+    """Require every quote in the current excerpt and derive its actual section."""
+    blocks = [(label, normalize_evidence(body))
+              for label, body in re.findall(r"(?ms)^\[SOURCE: ([^\]]+)\]\s*(.*?)(?=^\[SOURCE: |\Z)", excerpt)]
+    for item in candidates:
+        evidence = item.get("statement_evidence") or [item.get("source_evidence")]
+        refs = []
+        for quote in evidence:
+            if not isinstance(quote, str) or len(quote.strip()) < 12:
+                break
+            normalized = normalize_evidence(quote)
+            match = next((label for label, body in blocks if normalized and normalized in body), None)
+            if match is None:
+                break
+            refs.append(match)
+        else:
+            yield {**item, "source_refs": list(dict.fromkeys(refs))}
 
 
 class BlueprintPlan:
@@ -290,19 +304,5 @@ class BlueprintPlan:
 
     def accept_candidates(self, candidates):
         """Assign the scheduled topic and derive citations from actual quotes."""
-        blocks = _source_blocks(self.excerpt[0])
-        accepted = []
-        for item in candidates:
-            evidence = item.get("statement_evidence") or [item.get("source_evidence")]
-            refs = []
-            for quote in evidence:
-                if not isinstance(quote, str) or len(quote.strip()) < 12:
-                    break
-                normalized = normalize_evidence(quote)
-                match = next((label for label, body in blocks if normalized in body), None)
-                if match is None:
-                    break
-                refs.append(match)
-            else:
-                accepted.append({**item, "source_refs": list(dict.fromkeys(refs)), "blueprint_topic": self.topic.id})
-        return accepted
+        return [{**item, "blueprint_topic": self.topic.id}
+                for item in grounded_candidates(candidates, self.excerpt[0])]

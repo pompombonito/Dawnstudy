@@ -499,6 +499,19 @@ body .shared-logo small { white-space: nowrap; }
 }
 .studio-shell .finder-form { padding: 0; border: 0; background: transparent; }
 .studio-shell :is(.finder-form input,.voice-setup input,.voice-setup select,.website-source-input input) { font-size: 16px; min-height: 44px; }
+.youtube-transcript { border-top: 1px solid var(--line); margin-top: 12px; }
+.youtube-transcript summary { text-decoration: underline; text-underline-offset: 3px; }
+.youtube-transcript textarea {
+  width: 100%;
+  margin-block: 6px 12px;
+  border: 1px solid var(--muted);
+  border-radius: var(--radius-control);
+  padding: 10px;
+  resize: vertical;
+  background: var(--field);
+  color: var(--ink);
+  font-size: 16px;
+}
 .studio-shell :is(.voice-setup, .finder-form) :is(input,select) { border-color: color-mix(in srgb,var(--muted) 84%,var(--card)); }
 @media (min-width: 901px) {
   .studio-shell .buddy-dock.has-generation:not(.open):not(.quick-actions-open) .buddy-launcher-wrap::after { content: "Generation"; }

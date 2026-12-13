@@ -144,6 +144,15 @@ test("failed generation is terminal and keeps the backend explanation", async ()
   );
 });
 
+test("an unreadable video keeps the extraction stage for transcript recovery", async () => {
+  const failed = { ...running, status: "error", stage: "extracting", message: "Paste the transcript", error_status: 422 };
+  await assert.rejects(
+    pollGenerationJob("job-1", options(async () => assert.fail("Should not poll a failed job")), () => {}, failed),
+    error => error instanceof GenerationJobError && error.terminal && error.stage === "extracting"
+      && error.responseStatus === 422 && error.message === failed.message,
+  );
+});
+
 test("logout/unmount aborts monitoring and prevents further requests", async () => {
   const controller = new AbortController();
   const config = options(async () => assert.fail("No request should follow cancellation"), controller);

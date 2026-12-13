@@ -52,7 +52,11 @@ Legacy local assistant replies to recognized safety messages are upgraded on loa
 
 ## YouTube material extraction
 
-YouTube watch, youtu.be, shorts, live and embed URLs are canonicalized to a validated video ID. Captions are tried first using [youtube-transcript-api](https://github.com/jdepoix/youtube-transcript-api). If captions cannot be fetched, the existing Gemini key can extract paraphrased study notes from a public video using the [official video input capability](https://ai.google.dev/gemini-api/docs/video-understanding). Interactions requests set `store=false`; optional `YOUTUBE_GEMINI_MODEL` defaults to `gemini-3.8-flash`. No new key is needed. Private/age-restricted/unavailable content is not bypassed; inaccessible videos return a clear transcript-upload alternative. Fingerprints use the canonical video ID so continuation remains consistent even when an AI outline varies.
+Dawnstudy validates and canonicalizes public watch, short, live and embed links. It tries [caption tracks](https://github.com/jdepoix/youtube-transcript-api) in multiple languages, including automatic captions. If there is no usable track, it sends the canonical URL to [Gemini video understanding](https://aistudio.google.com/docs/video-understanding#youtube) with `store=false` and the existing server-side `GEMINI_API_KEY`. Select “Read the video’s visuals” to reverse that order for demonstrations and slides. The optional `YOUTUBE_GEMINI_MODEL` sets the first reader. The default sequence is 3.5 Flash-Lite, 3.8 Flash, then 4 Hydrogen. It can retry oversized inputs with agentic processing. Project-wide limits pause the job.
+
+Video answers need a matching quote in a specific caption section or in timestamped AI-extracted notes. Citations link back to the start of the section. The labels distinguish captions from model interpretations. Matching notes cannot prove that every interpretation of a frame is accurate. Generation retries reuse the extracted material within the running job. Repeated reports that all excerpts lack new evidence can return fewer questions with a notice.
+
+Google documents public YouTube links only and an eight-hour daily video allowance on the free tier. A private, unlisted, unavailable or silent video without useful visuals may lack enough accessible material. The YouTube tab lets the student paste an authorized transcript as text. This creates a separate file-based source. It does not use page descriptions as evidence or attempt to bypass access controls.
 
 ## Agreement and privacy operations
 

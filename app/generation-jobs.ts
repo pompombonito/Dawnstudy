@@ -59,7 +59,7 @@ type PollOptions = RequestOptions & { intervalMs?: number; timeoutMs?: number };
 export class GenerationJobError extends Error {
   terminal: boolean;
   responseStatus?: number;
-  constructor(message: string, terminal = false, responseStatus?: number) {
+  constructor(message: string, terminal = false, responseStatus?: number, readonly stage?: string) {
     super(message);
     this.name = "GenerationJobError";
     this.terminal = terminal;
@@ -232,7 +232,7 @@ export async function pollGenerationJob<Result>(
       cancellationPending = job.status === "cancelling";
       await onStatus(job);
       if (job.status === "cancelled") throw new GenerationCancelledError(job.message || undefined);
-      if (job.status === "error") throw new GenerationJobError(job.message || "Generation could not finish. Please try again.", true, job.error_status);
+      if (job.status === "error") throw new GenerationJobError(job.message || "Generation could not finish. Please try again.", true, job.error_status, job.stage);
       if (job.status === "complete" && job.result) return job.result;
     } catch (error) {
       if (options.signal.aborted || (error instanceof GenerationJobError && error.terminal)) throw error;

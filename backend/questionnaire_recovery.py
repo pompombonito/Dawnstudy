@@ -74,7 +74,7 @@ cancellation; ordinary direct calls retain a finite request budget.
                     if (provider in disabled_providers or model_id in disabled_models
                             or model_id in quality_attempted or not eligible(batch, choice)):
                         continue
-                    reset_at = cooldowns.get(provider, 0)
+                    reset_at = max(cooldowns.get(provider, 0), cooldowns.get(model_id, 0))
                     if reset_at > clock():
                         waiting.append((reset_at, choice))
                         continue
@@ -129,6 +129,7 @@ cancellation; ordinary direct calls retain a finite request budget.
                 batch = remaining_records(batch)
                 if error is None:
                     consecutive[provider] = 0
+                    consecutive[model_id] = 0
                     # A syntactically valid response may still omit a record
                     # or mark it uncertain. Do not repeat it indefinitely.
                     quality_attempted.add(model_id)
@@ -149,20 +150,21 @@ cancellation; ordinary direct calls retain a finite request budget.
                 if retryable:
                     last_error = "AI providers are temporarily unavailable. Your verified questions are kept."
                     last_status = 429 if status == 429 else 503
-                    direct_retries[provider] += 1
-                    if not durable and direct_retries[provider] > 2:
-                        disabled_providers.add(provider)
+                    scoped = status == 429 and getattr(error, "model_scoped_quota", False)
+                    scope = model_id if scoped else provider
+                    direct_retries[scope] += 1
+                    if not durable and direct_retries[scope] > 2:
+                        (disabled_models if scoped else disabled_providers).add(scope)
                         continue
-                    consecutive[provider] += 1
+                    consecutive[scope] += 1
                     delay = getattr(error, "retry_after", None)
                     if (not isinstance(delay, (int, float)) or not math.isfinite(delay)
                             or delay < 0):
-                        delay = min(60, 5 * (2 ** min(consecutive[provider] - 1, 4)))
-                    cooldowns[provider] = clock() + max(1, delay)
+                        delay = min(60, 5 * (2 ** min(consecutive[scope] - 1, 4)))
+                    cooldowns[scope] = clock() + max(1, delay)
                 elif status in {401, 403}:
-                    # Gemini 2.5 access denials can be specific to the model.
-                    # Trying a newer model uses the same configured account.
-                    if provider == "gemini" and model in {"gemini-2.5-flash-lite", "gemini-2.5-flash"}:
+                    # Account or region access can differ between Gemini models.
+                    if provider == "gemini" and status == 403:
                         disabled_models.add(model_id)
                     else:
                         disabled_providers.add(provider)
