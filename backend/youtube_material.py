@@ -40,11 +40,14 @@ TRANSIENT_ERRORS = (requests.Timeout, requests.ConnectionError, requests.excepti
 VIDEO_NOTES_PROMPT = """Listen to the raw audio and inspect the frames, even when the video has no captions.
 Extract study notes from spoken explanations, demonstrations, diagrams, equations and on-screen text.
 Cover distinct concepts throughout the video in its own language. Write compact timestamped evidence:
-one complete, self-contained fact per sentence with subjects named. Preserve terms, examples, conditions,
+one complete, self-contained fact per sentence with subjects named. Give each independent observation
+its own segment even if times coincide. Preserve terms, examples, conditions,
 and demonstrated goals, prerequisites and results. Omit logistics, ads, styling and presentation order.
 For silent footage compare frames throughout the clip. Explain separate observable patterns such as
 relative motion, orientation, alignment, changes in visible fraction, recurring landmarks, apparent size
-and shadows ONLY where visible. State what changes and what stays constant, with the reference object.
+and shadows ONLY where visible. Compare the same landmark across different frames. Where supported,
+give distinct evidence for several different aspects, not a single overall description. Include concrete
+examples of different states, transitions and contrasts. State the reference object and what stays constant.
 For repetitive footage summarize each independent pattern ONCE at its earliest support. Never enumerate
 repeated cycles or frames. Do not treat an arbitrary starting frame as the start of a physical process.
 Separate viewpoint changes from object motion. Never infer actual geometry, scale, cause, purpose or
@@ -132,6 +135,44 @@ _INVERSE_CHOICE = re.compile(
 )
 
 
+_CAUSE_QUESTION = re.compile(
+    r"\b(?:why|causes?|causing|reason for|responsible for|leads? to|drives?|results? in)\b", re.I,
+)
+_CAUSAL_EVIDENCE = re.compile(
+    r"\b(?:because|due to|caus(?:e[sd]?|ing)|result(?:s|ed|ing)? (?:from|in)|leads? to|led to|"
+    r"so that|makes?|made|enables?|prevents?|allows?|produces?|drives?|explains?|therefore|"
+    r"determines?|requires?|responsible for|depends? on|increases?|decreases?)\b", re.I,
+)
+
+
+def observation_key(value):
+    return " ".join(value.casefold().split()).strip(" .?!。！？")
+
+
+def fresh_observations(excerpt, completed):
+    """Keep untested sentences and original labels in compact AI-extracted video notes.
+
+    Captions may span sentence boundaries. Only narrow structured observations.
+    Never join fragments across gaps to invent a new quote.
+    """
+    used = {observation_key(card["source_evidence"]) for card in completed
+            if card.get("source_evidence") and not card.get("statement_combinations")}
+    if not used or "[SOURCE: AI-extracted YouTube notes" not in excerpt:
+        return excerpt
+    sections = []
+    for block in re.split(r"(?m)(?=^\[SOURCE: )", excerpt):
+        label, sep, body = block.partition("\n")
+        if not sep or not label.startswith("[SOURCE: AI-extracted YouTube notes"):
+            sections.append(block)
+            continue
+        for sentence in re.split(r"(?<=[.!?。！？])\s+|\n+", body.strip()):
+            fact = observation_key(sentence)
+            if not fact or fact in used or any(fact in quote for quote in used):
+                continue
+            sections.append(label + "\n" + sentence)
+    return "\n\n".join(sections).strip()
+
+
 _QUESTION_FILLER = frozenset(
     "what which the a an does do is are in as of by to from this that video course material "
     "identify identifies describe describes according share".split()
@@ -175,6 +216,14 @@ def repeats_video_fact(item, previous):
         same_answer = answer == prior_answer
         if same_answer and quote == prior:
             return True
+        if any(label.startswith("AI-extracted YouTube notes") for label in refs):
+            # A compact observation should yield one question, even if a
+            # second card reverses what is asked and what is supplied.
+            if observation_key(item["source_evidence"]) == observation_key(other["source_evidence"]):
+                return True
+            shared = len(quote & prior)
+            if shared >= 4 and shared >= .8 * max(len(quote), len(prior)):
+                return True
         if not refs.intersection(other.get("source_refs", [])):
             continue
         prior_stem = set(question_terms(other["question"]))
@@ -182,6 +231,9 @@ def repeats_video_fact(item, previous):
         same_topic = common >= 3 and common >= .5 * min(len(stem), len(prior_stem))
         overlap = len(quote & prior)
         same_fact = overlap >= 3 and overlap >= .75 * min(len(quote), len(prior))
+        common_answer = len(set(answer).intersection(prior_answer))
+        if same_topic and common_answer >= 3 and common_answer >= .75 * min(len(set(answer)), len(set(prior_answer))):
+            return True
         if same_fact and same_topic and quote == prior:
             return True
         if same_answer and (same_fact or same_topic):
@@ -201,6 +253,9 @@ def is_study_question(item, study_format):
         return False
     quotes = item.get("statement_evidence") or [item.get("source_evidence", "")]
     if any(not 12 <= len(quote.strip()) <= 240 or not any(c.isalnum() for c in quote) for quote in quotes):
+        return False
+    if (not item.get("statement_combinations") and _CAUSE_QUESTION.search(item["question"])
+            and not _CAUSAL_EVIDENCE.search(quotes[0])):
         return False
     if any(_PROJECTED.search(quote) for quote in quotes):
         claim = " ".join((item["question"], item["answer"], item.get("explanation", "")))

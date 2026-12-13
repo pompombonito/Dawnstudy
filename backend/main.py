@@ -2505,6 +2505,15 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
                      and (batch > 1 or completed))
             requested = batch + 1 if spare else batch
             prompt = prompt_builder(requested, completed)
+            if video_excerpt and not blueprint_plan and completed and not video_excerpt()[1].strip():
+                # Only structured video notes with every observation already
+                # tested produce an empty excerpt. Don't pay for another call.
+                count = getattr(prompt_builder, "source_window_count", 1)
+                insufficient_video[video_excerpt()[0]] = 2
+                if len(insufficient_video) == count and min(insufficient_video.values()) >= 2:
+                    return {"title": title, "items": completed, "insufficient_source": True}, used_models, fallback, True
+                prompt_builder.advance_source_window(len(completed))
+                continue
             prompt += "\n" + QUESTION_QUALITY_INSTRUCTIONS
             feedback = output_feedback.pop(model_id, None)
             if feedback == "comparison":
@@ -3527,6 +3536,9 @@ def generate(
             group = [windows[(window_index + i) % len(windows)] for i in range(window_span)]
             batch_text = "\n\n".join(section for section, _ in group)
             batch_labels = {label for _, labels in group for label in labels}
+        if youtube_source and not blueprint_plan and not statement_combinations and completed:
+            from youtube_material import fresh_observations
+            batch_text = fresh_observations(batch_text, completed)
         active_excerpt = batch_text
         topic = blueprint_plan.topic if blueprint_plan else None
         prompt = study_prompt(remaining, contract, difficulty, focus_topic.strip(), batch_text,

@@ -224,6 +224,19 @@ class YouTubeDeliveryTests(unittest.TestCase):
         self.assertEqual(self.provider.call_count, 10)
         self.assertFalse(delivery.ManualTimer.pending)
 
+    def test_spent_sentence_removed_without_reading_video_or_retrying_again(self):
+        self.reader.return_value = video_response([{"start_seconds": 2, "notes": LESSON}])
+        self.provider.side_effect = [completion(LIGHT), completion(dict(SUGARS, source_evidence=LESSON.split(". ")[1]))]
+        job = self.submit(3)
+        self.assertEqual(job["status"], "complete", job)
+        self.assertTrue(job["result"]["incomplete"])
+        self.assertEqual(len(job["result"]["items"]), 2)
+        self.assertEqual(self.provider.call_count, 2)
+        self.reader.assert_called_once()
+        prompt = self.provider.call_args.kwargs["payload"]["messages"][0]["content"]
+        self.assertNotIn(LIGHT["source_evidence"], prompt)
+        self.assertIn(SUGARS["source_evidence"], prompt)
+
     def test_later_source_section_is_tried_when_first_cannot_support_questions(self):
         self.reader.return_value = video_response([
             {"start_seconds": 0, "notes": "Introduction to plant biology and energy. " * 85},

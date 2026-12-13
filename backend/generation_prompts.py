@@ -84,8 +84,9 @@ def study_prompt(count, contract, difficulty, focus, excerpt, web, video, topic,
                          "against the evidence. Drop uncertain items or any with two defensible interpretations.")
         lines.append(
             "Write textbook questions for someone who has never seen the video. Name the system and give "
-            "all conditions. Ask about goals, causes, dependencies, contrasts, or predictions grounded in the "
-            "facts. Choose a different observation per item. For periodic processes give a known state and "
+            "all conditions. Ask about dependencies, contrasts or predictions. Never infer a cause from a "
+            "description. Use each evidence sentence ONCE, including questions that reverse an earlier "
+            "question and answer. For periodic processes give a known state and "
             "direction of change, then ask what follows or what stays constant. Never ask for starting, "
             "middle or ending frames, presenter actions, visual styling or camera angles. No references to "
             "a demonstration, animation or unspecified sequence. Distinguish appearance from actual shape "

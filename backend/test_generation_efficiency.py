@@ -213,3 +213,16 @@ class BatchingTests(unittest.TestCase):
         for stem in ("Which of the following is incorrect?", "All are lunar phases EXCEPT which one?",
                      "Which phase isn’t included?", "Which phase does the Moon not enter?"):
             self.assertFalse(is_study_question(dict(item, question=stem, answer="New moon"), "multiple_choice"))
+
+    def test_reversed_question_does_not_turn_observation_into_cause(self):
+        card = dict(question="What specific phenomenon causes the visible illuminated fraction of the moon to fluctuate over time?",
+                    answer="The lunar phase cycle", source_refs=["AI-extracted YouTube notes · 00:00"],
+                    source_evidence="The moon's visible illuminated fraction changes during the lunar phase cycle.",
+                    explanation="The visible fraction is determined by the progression of the lunar phase cycle.")
+        self.assertFalse(is_study_question(card, "multiple_choice"))
+        reverse = dict(card, question="What observable change characterizes the lunar phase cycle?",
+                       answer="The visible illuminated fraction of the moon")
+        self.assertEqual(main.add_unique_items([reverse], [card], 2, video=True), 0)
+        self.assertTrue(is_study_question(dict(card, question="Why do plants need light?",
+                                               source_evidence="Light drives photosynthesis in plants.",
+                                               answer="To supply energy", explanation="Light powers the production of sugars."), "multiple_choice"))
