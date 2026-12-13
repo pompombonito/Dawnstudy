@@ -147,6 +147,16 @@ class YouTubeDeliveryTests(unittest.TestCase):
         self.assertEqual(job["result"]["items"][0]["source_refs"], ["YouTube captions · 00:25"])
         self.reader.assert_not_called()
 
+    def test_repeated_answer_and_fact_are_replaced_across_batches(self):
+        repeat = dict(LIGHT, question="What substance captures energy for plants to produce sugars?",
+                      answer="The chlorophyll", options=["The chlorophyll", "Melanin", "Hemoglobin", "Bilirubin"])
+        self.provider.side_effect = [completion(LIGHT), completion(repeat), completion(SUGARS)]
+        job = self.submit(2)
+        self.assertEqual(job["status"], "complete", job)
+        self.assertEqual([item["question"] for item in job["result"]["items"]],
+                         [LIGHT["question"], SUGARS["question"]])
+        self.assertEqual(self.provider.call_count, 3)
+
     def test_recall_of_lecture_order_is_replaced_while_good_cards_survive(self):
         trivia = dict(LIGHT, question="What is the initial step performed on R1 after introducing "
                                      "the network topology in the CCNA 200–301 lab series?")

@@ -79,8 +79,11 @@ def study_prompt(count, contract, difficulty, focus, excerpt, web, video, topic)
     if video:
         lines.append(
             "Test a step's goal, prerequisites or effect, never what the presenter did first or next. "
-            "Cite one video section per quote. Describe relevant actions "
-            "and relationships so the question stands alone. Ignore incidental appearance, credits and timestamps. "
+            "Test each fact once. The learner cannot see the video. State the objects and circumstances in the "
+            "question. For silent footage, test what changes relative to what, what stays aligned or how "
+            "viewpoints differ. Never ask which props are visible, what a colored line represents, or what the "
+            "animation shows. Give the reasoning or contrasting observation, never 'the text shows'. "
+            "Cite one video section per quote. Ignore appearance, credits and timestamps. "
             "Distinguish observed motion from inferred geometry, scale, purpose or cause. "
             "Use only explicit evidence for physical claims. Explain the observation that distinguishes the answer."
         )

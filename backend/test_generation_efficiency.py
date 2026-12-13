@@ -161,3 +161,26 @@ class BatchingTests(unittest.TestCase):
         item.update(source_evidence="The satellite follows an elliptical orbit.",
                     explanation="The provided material indicates that it is elliptical.")
         self.assertFalse(is_study_question(item, "multiple_choice"))
+
+    def test_silent_video_does_not_require_remembering_artwork_or_props(self):
+        item = {"answer": "A shield structure", "source_evidence": "The spacecraft has a shield structure.",
+                "explanation": "The shield faces the Sun as the spacecraft moves around it."}
+        for question in (
+            "What is the primary feature included on the spacecraft that moves along the trajectory?",
+            "What does the outer yellow trajectory represent in the animation?",
+            "What specific structural feature is visible on the spacecraft as it moves along its orbital trajectory?",
+        ):
+            self.assertFalse(is_study_question(dict(item, question=question), "multiple_choice"), question)
+        item["question"] = "Which part of the spacecraft stays oriented toward the Sun as it moves?"
+        for reason in ("The text explicitly notes the presence of a shield structure on the spacecraft.",
+                       "The observation of the spacecraft explicitly depicts it featuring a shield structure.",
+                       "The shield structure stays oriented toward the Sun."):
+            self.assertFalse(is_study_question(dict(item, explanation=reason), "multiple_choice"), reason)
+        self.assertTrue(is_study_question(item, "multiple_choice"))
+
+    def test_same_answer_on_independent_material_is_allowed(self):
+        prior = {"question": "What powers photosynthesis?", "answer": "Light",
+                 "source_refs": ["00:20"], "source_evidence": "Light supplies the energy for photosynthesis."}
+        new = dict(prior, question="Which stimulus triggers pupil constriction?",
+                   source_evidence="Light entering the eye triggers pupil constriction.")
+        self.assertEqual(main.add_unique_items([prior], [new], 2, video=True), 1)

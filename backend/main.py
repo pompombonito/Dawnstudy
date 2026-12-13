@@ -2298,7 +2298,7 @@ def add_unique_items(existing: list[dict[str, Any]], candidates: list[dict[str, 
     seen = [str(item.get("question") or "") for item in existing]
     seen.extend(excluded_questions or [])
     if video:
-        from youtube_material import question_terms
+        from youtube_material import question_terms, repeats_video_fact
         seen_terms = {question_terms(q) for q in seen}
     added = 0
     for item in candidates:
@@ -2307,7 +2307,7 @@ def add_unique_items(existing: list[dict[str, Any]], candidates: list[dict[str, 
             continue
         if video:
             terms = question_terms(question)
-            if len(terms) >= 5 and terms in seen_terms:
+            if (len(terms) >= 5 and terms in seen_terms) or repeats_video_fact(item, existing):
                 continue
             seen_terms.add(terms)
         seen.append(question)
@@ -2490,8 +2490,9 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
             if feedback == "comparison":
                 prompt += "\nKeep comparisons limited to the named examples. Avoid unsupported superlatives."
             elif feedback == "video_quality":
-                prompt += ("\nReplace rejected items with distinct, directly observable relationships. "
-                           "Explain using a specific fact or contrast, without attributing it to notes or a video.")
+                prompt += ("\nChange the tested fact. Ask about a supported mechanism, comparison, or relationship. "
+                           "Give a specific reason without describing the source. If only repeated facts, "
+                           "styling or presentation details remain, return insufficient_source=true with items=[].")
             elif feedback == "missing_source_evidence":
                 prompt += "\nThe previous response had no verifiable source_evidence. Include that field in EVERY item: copy one contiguous 12–240 character quote verbatim from this source section, including its wording. Do not paraphrase, join separate passages, or add ellipses to the quotation."
             elif feedback in {"invalid_json", "invalid_items", "empty_output", "output_truncated"}:
@@ -2646,6 +2647,8 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
                     output_feedback[model_id] = "video_quality"
             item_limit = min(question_count, len(completed) + batch) if blueprint_plan else question_count
             added = add_unique_items(completed, candidates, item_limit, excluded_questions, video=bool(video_excerpt))
+            if video_excerpt and received_count and added < min(batch, received_count):
+                output_feedback[model_id] = "video_quality"
             if received_count:
                 print(f"AI provider {provider} ({model}) validation: requested={batch}, received={received_count}, "
                       f"concept={concept_count}, visual={visual_count}, verified={len(candidates)}, "
