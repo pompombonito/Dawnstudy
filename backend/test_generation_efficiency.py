@@ -193,3 +193,13 @@ class BatchingTests(unittest.TestCase):
                       source_evidence="Webb orbits L2 beyond Earth.")
         self.assertEqual(main.add_unique_items([first], [second], 2, video=True), 0)
         self.assertFalse(is_study_question(dict(first, explanation="The closer view demonstrates the telescope orbiting L2 relative to the Sun and Earth."), "multiple_choice"))
+
+    def test_clip_start_and_undefined_middle_are_not_physical_phases(self):
+        item = {"answer": "A thin crescent", "source_evidence": "The visible fraction shrinks until only a thin crescent remains.",
+                "explanation": "Less than half the disk is illuminated during the crescent phase."}
+        for stem in ("What is the initial state of the lunar phase transition depicted?",
+                     "What is the intermediary state of the lunar cycle described in the sequence?",
+                     "What is shown in the opening frame?",
+                     "In the closer view of the telescope, what does it orbit?"):
+            self.assertFalse(is_study_question(dict(item, question=stem), "multiple_choice"))
+        self.assertTrue(is_study_question(dict(item, question="Which lunar phase follows the last quarter as the illuminated area shrinks?"), "multiple_choice"))

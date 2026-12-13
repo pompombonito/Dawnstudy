@@ -109,6 +109,14 @@ class YouTubeTests(unittest.TestCase):
         self.post.return_value = Mock(status_code=429, headers={"Retry-After": "60"})
         self.assertIn("YouTube captions", extract(SHORT, prefer_video=True)[0])
 
+    def test_repeating_visual_patterns_keep_earliest_support(self):
+        self.post.return_value = video_response([
+            {"start_seconds": 90, "notes": LESSON}, {"start_seconds": 10, "notes": LESSON},
+            {"start_seconds": 120, "notes": LESSON.replace(" ", "  ")}])
+        text, refs, *_ = extract(SHORT)
+        self.assertEqual(refs, ["AI-extracted YouTube notes · 00:10"])
+        self.assertEqual(text.count(LESSON), 1)
+
     def test_alternate_reader_handles_unavailable_model_and_long_video(self):
         os.environ["YOUTUBE_GEMINI_MODEL"] = "custom-model"
         self.post.side_effect = [Mock(status_code=404), Mock(status_code=413),
