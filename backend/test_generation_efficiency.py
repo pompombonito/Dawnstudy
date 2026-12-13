@@ -184,3 +184,12 @@ class BatchingTests(unittest.TestCase):
         new = dict(prior, question="Which stimulus triggers pupil constriction?",
                    source_evidence="Light entering the eye triggers pupil constriction.")
         self.assertEqual(main.add_unique_items([prior], [new], 2, video=True), 1)
+
+    def test_same_label_qualified_differently_is_one_fact(self):
+        first = dict(question="What is the James Webb Space Telescope shown orbiting in the closer view relative to the Sun and Earth?",
+                     answer="L2", source_refs=["00:12"], source_evidence="The telescope orbits the L2 point.")
+        second = dict(first, answer="The L2 point",
+                      question="In the closer view of the James Webb Space Telescope, what is the specific reference point that the telescope orbits relative to the Sun and Earth?",
+                      source_evidence="Webb orbits L2 beyond Earth.")
+        self.assertEqual(main.add_unique_items([first], [second], 2, video=True), 0)
+        self.assertFalse(is_study_question(dict(first, explanation="The closer view demonstrates the telescope orbiting L2 relative to the Sun and Earth."), "multiple_choice"))

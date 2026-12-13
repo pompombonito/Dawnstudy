@@ -1835,6 +1835,18 @@ def compatible_chat_endpoint(provider: str, model: str) -> str:
     return endpoints[provider]
 
 
+def google_study_timeout(study, schema, max_tokens):
+    """Keep small fallbacks responsive. Leave larger reasoning and vision jobs room."""
+    if not study or _provider_request_timeout.get() != 45 or _provider_images.get():
+        return None
+    if max_tokens >= 7_600:
+        return 75
+    if (schema["properties"]["items"].get("maxItems", 0) in (1, 2)
+            and max_tokens <= 3500 and "insufficient_source" in schema["properties"]):
+        return 20
+    return None
+
+
 def google_generation_config(model, max_tokens, *, schema=None, temperature=None):
     config = {"maxOutputTokens": max_tokens}
     if model.startswith("gemma-"):
@@ -1909,7 +1921,7 @@ def generate_with_provider(provider: str, model: str, api_key: str, prompt: str,
                     "contents": [{"role": "user", "parts": parts}],
                     "generationConfig": generation_config,
                 },
-                timeout=75 if max_tokens >= 7_600 and _provider_request_timeout.get() == 45 else None,
+                timeout=google_study_timeout(is_study_generation, schema, max_tokens),
             )
         else:
             base_url = compatible_chat_endpoint(provider, model)
@@ -2484,7 +2496,15 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
             status_message = (f"{label} is working on {blueprint_plan.topic.title}…" if blueprint_plan
                               else f"{label} is {'generating' if not completed else 'finishing your questions'}…")
             generation_progress("generating" if not completed else "finishing", status_message, len(completed), label)
-            prompt = prompt_builder(batch, completed)
+            # On a short video, a single duplicate can otherwise require
+            # several full round trips. Ask for at most one spare candidate
+            # on a capable route. Never increase the saved question count.
+            spare = (video_excerpt and not blueprint_plan and not statement_combinations
+                     and provider == "gemini" and model.startswith("gemini-")
+                     and not batch_reductions and not empty_attempts and batch < adaptive_batch_size
+                     and (batch > 1 or completed))
+            requested = batch + 1 if spare else batch
+            prompt = prompt_builder(requested, completed)
             prompt += "\n" + QUESTION_QUALITY_INSTRUCTIONS
             feedback = output_feedback.pop(model_id, None)
             if feedback == "comparison":
@@ -2504,7 +2524,7 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
                 elif study_format in {"multiple_choice", "checkbox"}:
                     prompt += " Use four distinct choices with similar lengths."
             model_schema = deepcopy(schema)
-            model_schema["properties"]["items"]["maxItems"] = batch
+            model_schema["properties"]["items"]["maxItems"] = requested
             if (provider == "ollama" and study_format == "multiple_choice" and not statement_combinations
                     and "insufficient_source" not in schema["properties"] and not empty_attempts and not batch_reductions):
                 model_schema["properties"]["items"]["minItems"] = batch
@@ -2514,14 +2534,14 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
             retry_rate_limit = False
             try:
                 try:
-                    max_tokens = max(generation_max_tokens(provider, model, batch), token_limits.get(model_id, 0))
+                    max_tokens = max(generation_max_tokens(provider, model, requested), token_limits.get(model_id, 0))
                     payload = generate_with_provider(provider, model, api_key, prompt, model_schema, max_tokens)
                 except ProviderError as exc:
                     check_generation_cancelled()
                     compacted = compact_provider_prompt(prompt, max_material_chars=3_000) if exc.status == 413 else None
                     if not compacted:
                         raise
-                    max_tokens = max(generation_max_tokens(provider, model, batch), token_limits.get(model_id, 0))
+                    max_tokens = max(generation_max_tokens(provider, model, requested), token_limits.get(model_id, 0))
                     payload = generate_with_provider(provider, model, api_key, compacted, model_schema, max_tokens)
                 check_generation_cancelled()
                 if payload.get("insufficient_source") is True and payload.get("items") == []:
@@ -2650,7 +2670,7 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
             if video_excerpt and received_count and added < min(batch, received_count):
                 output_feedback[model_id] = "video_quality"
             if received_count:
-                print(f"AI provider {provider} ({model}) validation: requested={batch}, received={received_count}, "
+                print(f"AI provider {provider} ({model}) validation: requested={requested}, received={received_count}, "
                       f"concept={concept_count}, visual={visual_count}, verified={len(candidates)}, "
                       f"unique_added={added}, ready={len(completed)}/{question_count}")
             full_batches = full_batches + 1 if added >= batch and not retry_smaller_batch else 0
@@ -3511,6 +3531,9 @@ def generate(
         topic = blueprint_plan.topic if blueprint_plan else None
         prompt = study_prompt(remaining, contract, difficulty, focus_topic.strip(), batch_text,
                               web_context, youtube_source, topic)
+        if youtube_source and completed and not statement_combinations:
+            tested = [item["answer"][:100] for item in completed[-5:]]
+            prompt += "\nAlready tested answers (avoid equivalent facts): " + json.dumps(tested, ensure_ascii=False)
         return prompt + history_hint(completed, excluded_questions, set(batch_labels), topic)
 
     def current_excerpt():

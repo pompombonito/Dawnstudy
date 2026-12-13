@@ -92,9 +92,10 @@ _ATTRIBUTION = re.compile(
     r"^(?:according to (?:the )?(?:notes|material|video|source)|"
     r"(?:the |these )?(?:(?:provided|reference|source|video|study|course|extracted) )*"
     r"(?:notes|material|source|video|description|text|excerpt|evidence|animation|footage|clip|"
-    r"observation(?: of .{1,60}?)?) (?:explicitly |clearly |directly )?"
+    r"(?:closer |close-up |wider )?(?:view|demonstration)|observation(?: of .{1,60}?)?) "
+    r"(?:explicitly |clearly |directly |specifically )?"
     r"(?:states?|indicates?|describes?|says?|mentions?|specifies|identifies|confirms?|notes?|"
-    r"depicts?|visuali[sz]es?|presents?|shows?|highlights?|illustrates?))\b", re.I)
+    r"demonstrates?|depicts?|visuali[sz]es?|presents?|shows?|highlights?|illustrates?))\b", re.I)
 _REASON = re.compile(r"\b(?:because|since|hence|therefore|whereas|unlike|rather than|so that|which means|thus)\b", re.I)
 _PROJECTED = re.compile(r"\b(?:appears?|seems?|looks?|apparent|projected|perspective|foreshortened|not to scale)\b", re.I)
 _GEOMETRY = re.compile(r"\b(?:ellips(?:e|es)|elliptical|circular|parabolic|hyperbolic|diameter|radius|angle|distance)\b", re.I)
@@ -128,24 +129,52 @@ def question_terms(question):
     return tuple(word for word in re.findall(r"\w+", question.casefold()) if word not in _QUESTION_FILLER)
 
 
+def _answer_key(value):
+    # Labels like "R1" and "router R1" can name the same object. Keep all
+    # qualifiers in ordinary phrases, including negations and measurement units.
+    words = question_terms(value)
+    if len(words) == 2 and any(w in {"point", "position", "router", "switch", "device", "node", "label"}
+                               for w in words):
+        identifier = next((w for w in words if re.fullmatch(r"[^\W\d_]+\d+", w)), None)
+        if identifier:
+            return (identifier,)
+    return words
+
+
 def repeats_video_fact(item, previous):
     """Detect paraphrases using the keyed answer and cited fact, even across batches."""
     if item.get("statement_combinations"):
         return False
-    answer = question_terms(item["answer"])
-    quote = question_terms(item.get("source_evidence", ""))
+    answer = _answer_key(item["answer"])
+    quote = set(question_terms(item.get("source_evidence", "")))
     if not answer or not quote:
         return False
     refs = set(item.get("source_refs", []))
+    stem = set(question_terms(item["question"]))
     for other in previous:
-        if other.get("statement_combinations") or question_terms(other.get("answer", "")) != answer:
+        if other.get("statement_combinations"):
             continue
-        prior = question_terms(other.get("source_evidence", ""))
-        if quote == prior:
+        prior_answer = _answer_key(other.get("answer", ""))
+        prior = set(question_terms(other.get("source_evidence") or ""))
+        if not prior or not prior_answer:
+            continue
+        same_answer = answer == prior_answer
+        if same_answer and quote == prior:
             return True
-        if refs.intersection(other.get("source_refs", [])):
-            overlap = len(set(quote).intersection(prior))
-            if overlap >= 3 and overlap >= .75 * min(len(set(quote)), len(set(prior))):
+        if not refs.intersection(other.get("source_refs", [])):
+            continue
+        prior_stem = set(question_terms(other["question"]))
+        common = len(stem & prior_stem)
+        same_topic = common >= 3 and common >= .5 * min(len(stem), len(prior_stem))
+        overlap = len(quote & prior)
+        same_fact = overlap >= 3 and overlap >= .75 * min(len(quote), len(prior))
+        if same_answer and (same_fact or same_topic):
+            return True
+        if same_fact and same_topic and set(answer).intersection(prior_answer):
+            # Avoid subsuming "not X" or a different quantity into "X".
+            difference = set(answer).symmetric_difference(prior_answer)
+            if not any(w in {"not", "no", "never", "without"} or any(c.isdigit() for c in w)
+                       for w in difference):
                 return True
     return False
 

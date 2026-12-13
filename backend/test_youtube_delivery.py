@@ -147,6 +147,22 @@ class YouTubeDeliveryTests(unittest.TestCase):
         self.assertEqual(job["result"]["items"][0]["source_refs"], ["YouTube captions · 00:25"])
         self.reader.assert_not_called()
 
+    def test_one_spare_can_replace_a_rejected_card_in_the_same_call(self):
+        choices = [("gemini:gemini-3.1-flash-lite", "gemini", "gemini-3.1-flash-lite", "test", "Lite")]
+        response = Mock(ok=True, status_code=200)
+        text = json.dumps({"title": "Photosynthesis", "items": [
+            LIGHT, dict(LIGHT, question="Which pigment enables photosynthesis in the plant?"), SUGARS]})
+        response.json.return_value = {"candidates": [{"content": {"parts": [{"text": text}]}}]}
+        self.provider.return_value = response
+        with patch.object(delivery.main, "configured_ai_models", return_value=choices):
+            job = self.submit(2)
+        self.assertEqual(job["status"], "complete", job)
+        self.assertEqual([item["question"] for item in job["result"]["items"]],
+                         [LIGHT["question"], SUGARS["question"]])
+        self.provider.assert_called_once()
+        config = self.provider.call_args.kwargs["payload"]["generationConfig"]
+        self.assertEqual(config["responseFormat"]["text"]["schema"]["properties"]["items"]["maxItems"], 3)
+
     def test_repeated_answer_and_fact_are_replaced_across_batches(self):
         repeat = dict(LIGHT, question="What substance captures energy for plants to produce sugars?",
                       answer="The chlorophyll", options=["The chlorophyll", "Melanin", "Hemoglobin", "Bilirubin"])
@@ -167,7 +183,7 @@ class YouTubeDeliveryTests(unittest.TestCase):
                          [SUGARS["question"], LIGHT["question"]])
         self.assertEqual(self.reader.call_count, 1)
         self.assertEqual(self.provider.call_count, 2)
-        self.assertIn("exactly 1 distinct", self.provider.call_args.kwargs["payload"]["messages"][0]["content"])
+        self.assertIn("up to 1 distinct", self.provider.call_args.kwargs["payload"]["messages"][0]["content"])
 
     def test_insufficient_source_is_not_mistaken_for_a_quota_reset(self):
         self.provider.side_effect = [completion(LIGHT)] + [completion(insufficient=True)] * 10
