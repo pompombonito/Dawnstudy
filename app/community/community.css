@@ -1003,10 +1003,41 @@
 .buddy-generation-bubble {
   width: min(310px, calc(100vw - 28px));
   max-width: 310px;
-  cursor: pointer;
+  cursor: default;
   color: var(--ink);
   text-align: left;
 }
+.generation-hide {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.generation-finish {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px;
+  margin-top: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--mint);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.generation-finish:enabled:hover { border-color: var(--accent); }
+.generation-finish:disabled { cursor: wait; }
+.buddy-generation-bubble button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .generation-bubble-heading {
   display: flex;
   align-items: flex-start;

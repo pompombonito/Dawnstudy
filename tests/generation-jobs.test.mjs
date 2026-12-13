@@ -7,7 +7,7 @@ const source = readFileSync(new URL("../app/generation-jobs.ts", import.meta.url
 const javascript = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 }).outputText;
-const { findGenerationJob, startGenerationJob, cancelGenerationJob, pollGenerationJob, generationReadyText, generationRetryText, mergeGenerationStatus, generationCheckpointProgress, GenerationJobError, GenerationCancelledError, QuestionnaireTypeMismatchError } =
+const { finishGenerationJob, chooseQuestionCount, findGenerationJob, startGenerationJob, cancelGenerationJob, pollGenerationJob, generationReadyText, generationRetryText, mergeGenerationStatus, generationCheckpointProgress, GenerationJobError, GenerationCancelledError, QuestionnaireTypeMismatchError } =
   await import("data:text/javascript;base64," + Buffer.from(javascript).toString("base64"));
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -413,3 +413,49 @@ for (const status of [401, 403]) {
     assert.equal(gets, 1, "Authentication errors must not trigger submission recovery requests");
   });
 }
+
+test("notes opt into the count dialog while imports retain their exact questions", async () => {
+  for (const mode of ["notes", "questionnaire"]) {
+    const form = new FormData();
+    form.set("input_mode", mode);
+    await startGenerationJob(form, options(async (_, { body }) => {
+      assert.equal(body.get("source_choice"), mode === "notes" ? "true" : null);
+      return json(running);
+    }));
+  }
+});
+
+test("count choice only targets the signed-in user's current job", async () => {
+  const calls = [];
+  await chooseQuestionCount("job/1", "full", options(async (url, request) => {
+    calls.push(url);
+    assert.equal(request.method, "POST");
+    assert.equal(request.headers.Authorization, "Bearer own-account-token");
+    return json({ choice: "full" });
+  }));
+  assert.deepEqual(calls, ["https://api.example/api/generation-jobs/job%2F1/count?choice=full"]);
+  await assert.rejects(chooseQuestionCount("job-1", "unique", options(async () => json({}, 409))));
+});
+
+test("count choice survives polling and the smaller total supersedes the previous target", async () => {
+  const choice = { ...running, status: "queued", stage: "source_choice", choice_remaining_ms: 27000 };
+  const keep = { ...running, count_choice: "unique", status: "complete", stage: "complete", requested: 8, result };
+  let status;
+  const data = await pollGenerationJob("job-1", options(async () => json(keep)), next => {
+    status = mergeGenerationStatus(status, next, { requested_count: 20, items: [] });
+    if (status.stage === "source_choice") assert.equal(status.choice_remaining_ms, 27000);
+  }, choice);
+  assert.deepEqual(data, result);
+  assert.equal(status.requested, 8);
+});
+
+test("finish saves the active checkpoint without a cancel or resubmission", async () => {
+  const calls = [];
+  await finishGenerationJob("job-1", options(async (url, request) => {
+    calls.push(url);
+    assert.equal(request.method, "POST");
+    assert.equal(request.headers.Authorization, "Bearer own-account-token");
+    return json({ stage: "saving" }, 202);
+  }));
+  assert.deepEqual(calls, ["https://api.example/api/generation-jobs/job-1/finish"]);
+});

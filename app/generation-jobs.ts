@@ -1,6 +1,12 @@
 export type GenerationJobState = "queued" | "running" | "cancelling" | "cancelled" | "complete" | "error";
 
+export type CountChoice = "unique" | "full";
+
 export type GenerationStatus = {
+  can_finish?: boolean;
+  finish_count?: number;
+  choice_remaining_ms?: number;
+  count_choice?: CountChoice | "timeout";
   status: GenerationJobState | "paused" | "reconnecting"; stage: string; message: string; completed: number; requested: number; model?: string | null; can_cancel?: boolean;
   retry_at?: string | null;
 };
@@ -32,7 +38,7 @@ export function generationCheckpointProgress(checkpoint: unknown): { completed: 
 export function mergeGenerationStatus(previous: GenerationStatus | null, next: GenerationStatus, ...checkpoints: unknown[]): GenerationStatus {
   const retained = checkpoints.map(generationCheckpointProgress);
   const completed = Math.max(previous?.completed || 0, Number.isFinite(next.completed) ? next.completed : 0, ...retained.map(progress => progress.completed));
-  const requested = retained.find(progress => progress.requested > 0)?.requested || (Number.isFinite(next.requested) && next.requested > 0 ? next.requested : previous?.requested || 0);
+  const requested = next.count_choice === "unique" && next.requested > 0 ? next.requested : retained.find(progress => progress.requested > 0)?.requested || (Number.isFinite(next.requested) && next.requested > 0 ? next.requested : previous?.requested || 0);
   return { ...next, completed, requested, model: next.model ?? previous?.model };
 }
 
@@ -141,7 +147,29 @@ export async function findGenerationJob<Result>(options: RequestOptions, jobId?:
   });
 }
 
+export async function finishGenerationJob(jobId: string, options: RequestOptions) {
+  await boundedRequest(options, async signal => {
+    const response = await (options.fetcher || fetch)(
+      options.baseUrl + "/api/generation-jobs/" + encodeURIComponent(jobId) + "/finish",
+      { method: "POST", headers: { Authorization: "Bearer " + options.token }, signal, cache: "no-store" },
+    );
+    if (!response.ok) throw new GenerationJobError(await errorMessage(response));
+  }, 15000);
+}
+
+export async function chooseQuestionCount(jobId: string, choice: CountChoice, options: RequestOptions) {
+  await boundedRequest(options, async signal => {
+    const response = await (options.fetcher || fetch)(
+      options.baseUrl + "/api/generation-jobs/" + encodeURIComponent(jobId) + "/count?choice=" + choice,
+      { method: "POST", headers: { Authorization: "Bearer " + options.token }, signal, cache: "no-store" },
+    );
+    if (!response.ok) throw new GenerationJobError(await errorMessage(response));
+    // Continue polling this job. Another tab or the server timer may have won.
+  }, 5000);
+}
+
 export async function startGenerationJob<Result>(form: FormData, options: RequestOptions): Promise<GenerationJob<Result> & { resumed?: boolean }> {
+  if (form.get("input_mode") !== "questionnaire") form.set("source_choice", "true");
   try {
     return await boundedRequest(options, async (signal) => {
       const response = await (options.fetcher || fetch)(options.baseUrl + "/api/generation-jobs", {

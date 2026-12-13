@@ -47,6 +47,9 @@ type GenerationNotice = {
   reconnectDisabled: boolean;
   cancel: boolean;
   cancelDisabled: boolean;
+  finishCount?: number;
+  finishBusy: boolean;
+  onFinish: () => void;
   cancelTitle?: string;
   error?: string;
   onReconnect: () => void;
@@ -367,22 +370,23 @@ export default function CompanionDock({
       aria-label="Your AI study companion"
     >
       {generation && generationVisible && !open && (
-        <button
-          className="buddy-bubble buddy-generation-bubble"
-          type="button"
-          onClick={() => setGenerationVisible(false)}
-          aria-label={`${generation.title}. ${generation.detail}. Tap to hide status.`}
-          aria-live="polite"
-          aria-atomic="true"
-          title="Tap to hide status"
-        >
-          <span className="generation-bubble-heading"><i className="generation-status-pulse"/><strong>{generation.title}</strong></span>
-          <span className="generation-bubble-detail">{generation.detail}</span>
-          {generation.progress !== null && <span className="generation-progress-track" aria-label={`${Math.round(generation.progress)} percent complete`}><i style={{ width: `${generation.progress}%` }}/></span>}
+        <div className="buddy-bubble buddy-generation-bubble">
+          <button className="generation-hide" type="button" onClick={() => setGenerationVisible(false)}
+            aria-label={generation.title + ". " + generation.detail + ". Tap to hide status."}
+            aria-live="polite" aria-atomic="true" title="Tap to hide status">
+            <span className="generation-bubble-heading"><i className="generation-status-pulse"/><strong>{generation.title}</strong></span>
+            <span className="generation-bubble-detail">{generation.detail}</span>
+            {generation.progress !== null && <span className="generation-progress-track" aria-label={Math.round(generation.progress) + " percent complete"}><i style={{ width: generation.progress + "%" }}/></span>}
+            <small>Tap to hide · tap your buddy to reopen</small>
+          </button>
           {generation.error && <span className="generation-bubble-error" role="alert">{generation.error}</span>}
-          <small>Tap to hide · tap your buddy to reopen ✧</small>
-          <i className="bubble-star">✦</i>
-        </button>
+          {!!generation.finishCount && <button className="generation-finish" type="button"
+            title="Stop generating and save the questions that are ready" disabled={generation.finishBusy} onClick={generation.onFinish}>
+            <BookOpen size={16} aria-hidden="true"/>
+            {generation.finishBusy ? "Saving your questions…" : "Finish with " + generation.finishCount + (generation.finishCount === 1 ? " question" : " questions")}
+          </button>}
+          <i aria-hidden="true" className="bubble-star">✦</i>
+        </div>
       )}
       {bubble && !open && !generationPresent && (
         <div className="buddy-bubble-stack" role="status" aria-live="polite" aria-atomic="true">

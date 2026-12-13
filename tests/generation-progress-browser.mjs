@@ -14,7 +14,7 @@ try {
   for (const width of [1440, 390]) {
     const context = await browser.newContext({ viewport: { width, height: 900 } });
     const errors = [];
-    let job = null, restart = false, replays = 0;
+    let job = null, restart = false, replays = 0, saves = 0;
     await context.addInitScript(() => localStorage.setItem("dawnstudy_session_v1", "test-token"));
     await context.route("http://localhost:8000/**", async route => {
       const request = route.request(), path = new URL(request.url()).pathname, method = request.method();
@@ -25,6 +25,14 @@ try {
       else if (path === "/api/community/bootstrap") data = { profile, friends: [], incoming: [], outgoing: [], blocked: [], invitations: [], terms_version: "2026-10-30" };
       else if (path === "/api/models") data = { models: [] };
       else if (path === "/api/health") data = { status: "ok" };
+      else if (path.startsWith("/api/study-sets/") && method === "PUT") {
+        saves++;
+        const body = request.postDataJSON();
+        assert.equal(body.items.length, 22);
+        assert.equal(body.requested_count, 22);
+        if (saves === 1) { status = 503; data = { detail: "The account store is busy" }; }
+        else data = { ...body, id: job.job_id };
+      }
       else if (path === "/api/study-sets" || path === "/api/study-shares") data = [];
       else if (path === "/api/progress") data = { total_reviews: 0, reviewed_today: 0, accuracy: 0, current_streak: 0, best_streak: 0, due_count: 0, total_cards: 0, week: [] };
       else if (path === "/api/generation-jobs" && method === "POST") {
@@ -84,6 +92,22 @@ try {
     await bubble.filter({ hasText: "Restoring the original source" }).waitFor();
     assert.match(await bubble.innerText(), /22 of 50 questions ready/);
     assert.equal(replays, 1);
+    // The student finishes early, the save is interrupted and the server restarts.
+    job = { ...job, stage: "saving", count_choice: "unique", requested: 22, completed: 22,
+      checkpoint: { ...checkpoint, id: requestId, title: "Ready questions", ready_to_save: true, requested_count: 22, incomplete: false } };
+    retained = false;
+    for (let i = 0; i < 100 && !retained; i++) {
+      retained = await page.evaluate(async moduleUrl => (await (await import(moduleUrl)).getPendingGenerationRequest("progress-student"))?.checkpoint?.ready_to_save, moduleUrl);
+      if (!retained) await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.ok(retained);
+    restart = true;
+    await page.reload();
+    await page.locator(".result-panel").waitFor();
+    for (let i = 0; i < 120 && saves < 2; i++) await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(saves, 2, "A temporary failure retries the save in the background");
+    await bubble.waitFor({ state: "detached" });
+    assert.equal(replays, 1, "Finishing early never restarts generation");
     assert.deepEqual(errors, []);
     console.log(`PASS ${width}px: 18/50 survives zero-count retries; 22/50 survives host restart and request replay.`);
     await context.close();

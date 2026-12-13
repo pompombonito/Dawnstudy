@@ -15,6 +15,12 @@ class QuestionQualityTests(unittest.TestCase):
             "Which organelle is mentioned in the uploaded material?",
             "Which page discusses cellular respiration?",
             "How many pages does the uploaded document contain?",
+            "What instructional topic is specifically scheduled for Day 24 of the CCNA 200–301 curriculum?",
+            "What specific information is requested in the exam-style question regarding the destination address 10.20.0.14?",
+            "In the described dynamic routing topology utilizing routers R1, R2, R3, and R4, what defines the nature of the network configuration?",
+            "Which topic is covered in Week 7 of the course?",
+            "What does the practice question ask you to identify?",
+            "What is represented by the simulation of the lunar surface?",
             "What is the file name of the uploaded PDF?",
         ]:
             with self.subTest(question=question):
@@ -24,6 +30,9 @@ class QuestionQualityTests(unittest.TestCase):
         for question in [
             "Which organelle produces most ATP during aerobic respiration?",
             "According to the material, how does osmosis differ from diffusion?",
+            "Which route matches 10.20.0.14 more specifically, 10.20.0.0/24 or 10.20.0.0/16?",
+            "If R1 and R2 have two independent paths, what happens when one link fails?",
+            "Why is the illuminated fraction different on day 24 of the lunar cycle?",
             "What happens in stage 2 of this process?",
             "What distinguishes type IV from type III?",
             "Which algorithm replaces the least recently used virtual memory page?",

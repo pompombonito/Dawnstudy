@@ -201,6 +201,24 @@ class YouTubeDeliveryTests(unittest.TestCase):
         self.assertEqual(self.provider.call_count, 2)
         self.assertIn("up to 1 distinct", self.provider.call_args.kwargs["payload"]["messages"][0]["content"])
 
+    def test_short_captionless_quiz_uses_one_read_and_repeats_only_the_verified_card(self):
+        self.reader.return_value = video_response([{"start_seconds": 8, "notes": LIGHT["source_evidence"]}])
+        job = self.submit(95, source_choice="true")
+        self.assertEqual(job["stage"], "source_choice", job)
+        self.assertEqual(job["completed"], 1)
+        self.reader.assert_called_once()
+        self.assertIn("95 questions", self.reader.call_args.kwargs["json"]["input"][1]["text"])
+        delivery.ManualTimer.pending[0].fire()
+        cards = self.fixture.job()["result"]["items"]
+        self.assertEqual(len(cards), 95)
+        self.assertEqual(len({card["card_id"] for card in cards}), 95)
+        self.provider.assert_called_once()
+        for card in cards:
+            self.assertEqual(card["correct_answer"], LIGHT["answer"])
+            self.assertCountEqual(card["options"], LIGHT["options"])
+            self.assertEqual(card["explanation"], LIGHT["explanation"])
+            self.assertEqual(card["source_refs"], ["AI-extracted YouTube notes · 00:08"])
+
     def test_insufficient_source_is_not_mistaken_for_a_quota_reset(self):
         self.provider.side_effect = [completion(LIGHT)] + [completion(insufficient=True)] * 10
         job = self.submit(3)

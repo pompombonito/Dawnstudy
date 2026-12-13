@@ -47,14 +47,25 @@ class GenerationJobs:
             self.jobs.pop(key)
 
     @staticmethod
-    def _public(job_id, job):
+    def _can_finish(job):
+        return (job["status"] in {"running", "queued"} and not job.get("_committing")
+                and job["stage"] not in {"source_choice", "saving"}
+                and not job.get("count_choice") and job.get("_finishable", False)
+                and 0 < job.get("_ready_count", 0) < job["requested"])
+
+    def _public(self, job_id, job):
         hidden = {"user_id", "updated", "acknowledged", "_cancel_event", "_committing"}
         if job["status"] != "queued" or job["stage"] != "waiting":
             hidden.add("retry_at")
-        return deepcopy({"job_id": job_id,
+        choice = {}
+        if job["stage"] == "source_choice":
+            choice["choice_remaining_ms"] = max(0, round((job["_choice_end"] - self.clock()) * 1000))
+        return deepcopy({"job_id": job_id, **choice,
+                         "can_finish": self._can_finish(job),
+                         "finish_count": job.get("_ready_count", 0) if self._can_finish(job) else 0,
                          "can_cancel": job["status"] in {"queued", "running"} and not job.get("_committing", False),
                          **{key: value for key, value in job.items()
-                            if key not in hidden}})
+                            if key not in hidden and not key.startswith("_")}})
 
     def start(self, user_id, requested, job_id=None):
         with self.lock:
@@ -79,10 +90,10 @@ class GenerationJobs:
             }
             return job_id
 
-    def update(self, job_id, **fields):
+    def update(self, job_id, *, finishing=False, **fields):
         with self.lock:
             job = self.jobs.get(job_id)
-            if not job or job["status"] in self.TERMINAL:
+            if not job or job["status"] in self.TERMINAL or (job.get("_early_finish") and not finishing):
                 return False
             if "completed" in fields:
                 # Reading/preparation callbacks default to zero on a retry.
@@ -104,6 +115,56 @@ class GenerationJobs:
             if job and job["status"] == "queued" and not job.get("checkpoint"):
                 self.jobs.pop(job_id)
 
+    def claim_finish(self, job_id, user_id):
+        """Atomically detach the worker and take ownership of the verified snapshot."""
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if not job or job["user_id"] != user_id:
+                return None, None
+            if not self._can_finish(job):
+                return self._public(job_id, job), None
+            snapshot = deepcopy(job["checkpoint"])
+            snapshot["items"] = [card for card in snapshot["items"] if not card.get("explanation_pending")]
+            count = len(snapshot["items"])
+            snapshot.update(incomplete=False, requested_count=count, ready_to_save=True)
+            job.update(_early_finish=True, _committing=True, count_choice="unique",
+                       status="running", stage="saving", completed=count, requested=count,
+                       checkpoint=snapshot, message="Saving your questions…", updated=self.clock())
+            return self._public(job_id, job), deepcopy(snapshot)
+
+    def offer_source_choice(self, job_id, completed, requested, resume):
+        """Pause without occupying an executor thread. Only the first decision resumes it."""
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if not job or job["status"] != "running" or job.get("_committing") or job["_cancel_event"].is_set():
+                return False
+            owner = job["user_id"]
+            timer = threading.Timer(30, lambda: self.choose_count(job_id, owner, "timeout"))
+            timer.daemon = True
+            now = self.clock()
+            job.update(status="queued", stage="source_choice", completed=completed, requested=requested,
+                       message="Choose how many questions to keep.", updated=now,
+                       _choice_end=now + 30, _resume_choice=resume, _choice_timer=timer)
+        timer.start()
+        return True
+
+    def choose_count(self, job_id, user_id, choice):
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if not job or job["user_id"] != user_id:
+                return None
+            if job["stage"] != "source_choice":
+                return job.get("count_choice", "")
+            if self.clock() >= job["_choice_end"]:
+                choice = "timeout"
+            job.pop("_choice_timer").cancel()
+            resume = job.pop("_resume_choice")
+            job.update(stage="queued", count_choice=choice, updated=self.clock(),
+                       message="Preparing your study set…")
+        # The executor can run immediately and call back into this registry.
+        resume(choice)
+        return choice
+
     def cancel(self, job_id, user_id):
         """Request cancellation of an owned job; repeats and terminal jobs are safe."""
         with self.lock:
@@ -114,6 +175,9 @@ class GenerationJobs:
             if job["status"] in self.TERMINAL or job.get("_committing"):
                 return self._public(job_id, job)
             job["_cancel_event"].set()
+            if job["stage"] == "source_choice":
+                job.pop("_choice_timer").cancel()
+                job.pop("_resume_choice")
             queued = job["status"] == "queued"
             job.update(status="cancelled" if queued else "cancelling",
                        stage="cancelled" if queued else "cancelling",
@@ -124,7 +188,9 @@ class GenerationJobs:
     def is_cancelled(self, job_id):
         with self.lock:
             job = self.jobs.get(job_id)
-            return job is None or job["_cancel_event"].is_set()
+            # Early completion stops only the old worker. Its late network
+            # response must never replace the selected set or cancel the save.
+            return job is None or job.get("_early_finish", False) or job["_cancel_event"].is_set()
 
     def raise_if_cancelled(self, job_id):
         if self.is_cancelled(job_id):
@@ -144,7 +210,7 @@ class GenerationJobs:
         """Fence cancellation before the first durable write to preserve saved work."""
         with self.lock:
             job = self.jobs.get(job_id)
-            if job is None or job["_cancel_event"].is_set():
+            if job is None or job.get("_early_finish") or job["_cancel_event"].is_set():
                 raise GenerationCancelled()
             if job["status"] in self.TERMINAL:
                 return False
@@ -155,13 +221,13 @@ class GenerationJobs:
         """Keep admission and progress while releasing a worker for a retry."""
         with self.lock:
             job = self.jobs.get(job_id)
-            if not job or job["_cancel_event"].is_set():
+            if not job or job.get("_early_finish") or job["_cancel_event"].is_set():
                 return False
             if job["status"] in self.TERMINAL:
                 return False
             retry_at = (datetime.now(timezone.utc) + timedelta(seconds=retry_after)).isoformat() if retry_after is not None else None
             job.update(status="queued", stage="waiting", message=message, retry_at=retry_at,
-                       _committing=False, updated=self.clock())
+                       updated=self.clock())
             return True
 
     def get(self, job_id, user_id):

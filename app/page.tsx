@@ -4,6 +4,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { importedAnswerMatches, importedOptionIsCorrect } from "./imported-answers";
 import { normalizedAnswer, resolveChoiceAnswers as choiceAnswerOptions, quizKind, quizAnswerIsCorrect } from "./quiz-answers";
 import Avatar from "./components/Avatar";
+import QuestionCountDialog from "./components/QuestionCountDialog";
 import StudyFigures from "./components/StudyFigures";
 import AnswerExplanation, { type ExplanationCard } from "./components/AnswerExplanation";
 import { choiceLabel } from "./choice-labels";
@@ -17,7 +18,7 @@ import dynamic from "next/dynamic";
 import CompanionDock from "./community/CompanionDock";
 
 import WorkspaceNavigation, { UploadMark, Wordmark, type WorkspaceView } from "./components/WorkspaceNavigation";
-import { cancelGenerationJob, findGenerationJob, generationReadyText, generationRetryText, mergeGenerationStatus, GenerationCancelledError, GenerationJobError, GenerationJobMissingError, pollGenerationJob, startGenerationJob, QuestionnaireTypeMismatchError, type GenerationJob, type GenerationStatus, type QuestionnaireMismatchPreview } from "./generation-jobs";
+import { finishGenerationJob, chooseQuestionCount, cancelGenerationJob, findGenerationJob, generationReadyText, generationRetryText, mergeGenerationStatus, GenerationCancelledError, GenerationJobError, GenerationJobMissingError, pollGenerationJob, startGenerationJob, QuestionnaireTypeMismatchError, type GenerationJob, type GenerationStatus, type QuestionnaireMismatchPreview } from "./generation-jobs";
 import { deleteUnsyncedStudyDraft, getUnsyncedStudyDraft, saveUnsyncedStudyDraft } from "./unsynced-study-drafts";
 import { captureGenerationRequest, deletePendingGenerationRequest, generationCheckpointRevision, getPendingGenerationRequest, restoreGenerationForm, savePendingGenerationRequest, updatePendingGenerationRequest, type PendingGenerationRequest } from "./pending-generation";
 import {
@@ -28,7 +29,7 @@ import {
 } from "lucide-react";
 
 type Kind = "flashcards" | "multiple_choice" | "checkbox" | "identification" | "same_as_source";
-type Card = ExplanationCard & { card_id?: string; question: string; answer: string; options?: string[]; option_labels?: string[]; correct_answer?: string; correct_answers?: string[]; source_refs?: string[]; imported?: boolean; answer_origin?: "provided" | "inferred"; images?: string[]; image_labels?: string[]; image_captions?: string[]; questionnaire_index?: number; quiz_type?: "multiple_choice" | "checkbox" | "identification" | "matching"; questionnaire_type_confirmed?: boolean; questionnaire_type_policy?: "convert" | "mixed"; matching_prompts?: string[]; matching_options?: string[]; matching_pairs?: { prompt: string; answer: string }[]; statement_combinations?: boolean };
+type Card = ExplanationCard & { practice_repeat?: boolean; card_id?: string; question: string; answer: string; options?: string[]; option_labels?: string[]; correct_answer?: string; correct_answers?: string[]; source_refs?: string[]; imported?: boolean; answer_origin?: "provided" | "inferred"; images?: string[]; image_labels?: string[]; image_captions?: string[]; questionnaire_index?: number; quiz_type?: "multiple_choice" | "checkbox" | "identification" | "matching"; questionnaire_type_confirmed?: boolean; questionnaire_type_policy?: "convert" | "mixed"; matching_prompts?: string[]; matching_options?: string[]; matching_pairs?: { prompt: string; answer: string }[]; statement_combinations?: boolean };
 type QuizBlueprint = {
   title: string;
   topics: { id: string; title: string; description: string; weight: number; group: string }[];
@@ -291,6 +292,8 @@ export default function Home() {
   const [gameSet, setGameSet] = useState("");
   const [busy, setBusy] = useState(false);
   const [continueBusy, setContinueBusy] = useState(false);
+  const [finishBusy, setFinishBusy] = useState(false);
+  const [repeatNotice, setRepeatNotice] = useState<{ unique: number; total: number } | null>(null);
   const [generationStatus, setGenerationStatus] = useState<GenerationStatus | null>(null);
   const [generationNeedsReconnect, setGenerationNeedsReconnect] = useState(false);
   const [generationCancelRequested, setGenerationCancelRequested] = useState(false);
@@ -725,7 +728,7 @@ export default function Home() {
 
   function usePastedTranscript() {
     const text = transcript.trim();
-    if ((text.match(/[\p{L}\p{N}]/gu) || []).length < 80) {
+    if ((text.match(/[\p{L}\p{N}]/gu) || []).length < 24) {
       setError("Paste a transcript with enough spoken or written material for questions.");
       return;
     }
@@ -781,6 +784,7 @@ export default function Home() {
 
   function resetGenerationCancellation() {
     generationJobId.current = null;
+    setFinishBusy(false);
     generationCancelIntent.current = false;
     generationCancelPost.current = null;
     setGenerationCancelRequested(false);
@@ -831,9 +835,25 @@ export default function Home() {
     }
   }
 
+  async function finishWithReadyQuestions() {
+    const controller = generationController.current;
+    const jobId = generationJobId.current;
+    if (!controller || !jobId || !authToken || !generationStatus?.can_finish || finishBusy || generationCancelIntent.current) return;
+    setFinishBusy(true);
+    setGenerationCancelError("");
+    try {
+      await finishGenerationJob(jobId, generationOptions(authToken, controller));
+      // Normal polling delivers the saved checkpoint even if the POST response is lost.
+    } catch {
+      if (controller.signal.aborted || generationController.current !== controller || generationJobId.current !== jobId) return;
+      setGenerationCancelError("We’re checking whether your set is ready. If generation continues, you can finish early again.");
+      setFinishBusy(false);
+    }
+  }
+
   async function cancelGeneration() {
     if (!account || !authToken || !generationStatus || generationStatus.stage === "saving" || generationStatus.can_cancel === false
-      || generationCancelIntent.current || generationCancelBusy) return;
+      || finishBusy || generationCancelIntent.current || generationCancelBusy) return;
     generationCancelIntent.current = true;
     setGenerationCancelRequested(true);
     setGenerationCancelError("");
@@ -917,7 +937,8 @@ export default function Home() {
         synced = false;
         studySet = { ...studySet, persistence_error: caught instanceof Error ? caught.message : "Pending account sync" };
         setResult(studySet);
-        setError("Your questions are ready, but account sync is unavailable: " + (caught instanceof Error ? caught.message : "try again later.") + (localDraftSaved ? " This browser kept a recovery copy and will retry when you reconnect." : " Keep this tab open and reconnect to retry; this browser could not store a recovery copy."));
+        setError(localDraftSaved ? "This browser kept a copy. We’ll retry saving to your library automatically."
+          : "Keep this tab open while we retry saving to your library automatically.");
       }
     }
     if (signal.aborted) throw new DOMException("Generation monitoring stopped.", "AbortError");
@@ -934,6 +955,8 @@ export default function Home() {
     if (data.fallback) notices.push(modelName(data.fallback.to) + " helped complete the generation.");
     if (data.notices?.length) notices.push(...data.notices);
     setNotice(notices.join(" "));
+    const unique = studySet.items.filter(item => !item.practice_repeat).length;
+    if (unique < count && synced) setRepeatNotice({ unique, total: count });
     void loadProgress(token);
     return synced;
   }
@@ -983,7 +1006,7 @@ export default function Home() {
       if (synced) resetGenerationCancellation();
       setGenerationNeedsReconnect(!synced);
       setGenerationStatus(synced ? null : {
-        status: "paused", stage: "saving", message: `${data.items.length} questions are ready. Reconnect to retry account sync.`,
+        status: "paused", stage: "saving", message: `${data.items.length} questions are ready. We’ll retry saving automatically.`,
         completed: data.items.length, requested: data.requested_count || data.items.length,
       });
     }
@@ -1046,7 +1069,7 @@ export default function Home() {
       if (jobId) await acknowledgeGeneration(jobId, token, controller.signal);
     } else {
       setGenerationNeedsReconnect(true);
-      setGenerationStatus((old) => ({ status: "paused", stage: "reconnecting", message: "Reconnect to restore your generation's progress.",
+      setGenerationStatus((old) => ({ status: "paused", stage: "reconnecting", message: "We’ll reconnect and restore your progress automatically.",
         completed: old?.completed || 0, requested: old?.requested || 0, model: old?.model }));
     }
   }
@@ -1055,6 +1078,7 @@ export default function Home() {
     if (generationController.current !== controller) return;
     generationController.current = null;
     setGenerationCancelBusy(false);
+    setFinishBusy(false);
     setBusy(false); setContinueBusy(false);
   }
 
@@ -1169,7 +1193,7 @@ export default function Home() {
           return;
         }
         setGenerationNeedsReconnect(true);
-        setGenerationStatus({ status: "paused", stage: "saving", message: "Your questions are ready. Retry account sync when the connection is available.", completed: unsynced.items.length, requested: unsynced.requested_count || unsynced.items.length });
+        setGenerationStatus({ status: "paused", stage: "saving", message: "Your questions are ready. We’ll retry saving automatically.", completed: unsynced.items.length, requested: unsynced.requested_count || unsynced.items.length });
         return;
       }
       const previous = pendingGeneration(userId);
@@ -1183,6 +1207,25 @@ export default function Home() {
           resetGenerationCancellation();
           setGenerationStatus(null);
           setNotice("Generation cancelled. Your materials are ready if you want to try again.");
+          return;
+        }
+        const finished = recovery.checkpoint;
+        if (finished?.ready_to_save === true && finished.id === (recovery.base?.id || knownId)
+            && Array.isArray(finished.items) && finished.items.length && finished.items.length === finished.requested_count) {
+          // A lost save response or host restart must not reopen a decision,
+          // re-run AI or restore the original larger target.
+          const draft = { ...finished, persistence_error: "Pending account sync" } as unknown as GenerationResult;
+          const synced = await applyGenerationResult(draft, token, userId, controller.signal);
+          if (synced) {
+            await clearGenerationRecovery(userId);
+            rememberGeneration(userId, null);
+            resetGenerationCancellation();
+            setGenerationStatus(null);
+          } else {
+            setGenerationStatus({ status: "paused", stage: "saving", message: "We’ll retry saving automatically.",
+              completed: draft.items.length, requested: draft.items.length });
+          }
+          setGenerationNeedsReconnect(!synced);
           return;
         }
         const form = restoreGenerationForm(recovery);
@@ -1337,6 +1380,7 @@ export default function Home() {
   }
 
   function signOut() {
+    setRepeatNotice(null);
     setTranscript("");
     setTranscriptOpen(false);
     if (authToken && community.data?.profile?.onboarded) void communityApi(authToken, "/presence", undefined, "DELETE").catch(() => {});
@@ -1971,6 +2015,7 @@ export default function Home() {
                   : "Re-select the original files to continue this set."}</span>{!result.source_url && files.length > 0 && <button type="button" className="resume-source-button" onClick={pickOriginalFiles}>Replace original files ({files.length} selected)</button>}</div><button className="continue-generation-button" disabled={continueBusy || busy || generationNeedsReconnect} onClick={() => { if (!files.length && !result.source_url) pickOriginalFiles(); else void continueGenerating(); }}>{continueBusy ? <><span className="spinner"/> Continuing…</> : <><Sparkles size={17}/> {!files.length && !result.source_url ? "Select original files" : explanationGaps > 0 && result.items.length >= (result.requested_count || result.items.length) ? "Complete explanations" : "Continue generating"}</>}</button></div>}
             {shareUrl && <div className="share-link-row"><span>Anyone with this link can view this set:</span><a href={shareUrl} target="_blank" rel="noreferrer">{shareUrl}</a><button className="plain-icon" title="Copy share link" onClick={() => { void navigator.clipboard.writeText(shareUrl).then(() => setNotice("Share link copied.")).catch(() => setNotice("Select and copy the share link above.")); }}><Copy size={15}/></button><button className="share-revoke" disabled={shareBusy} onClick={() => void turnOffShareLink(result.id)}>Turn off link</button></div>}
             <div className="study-card"><div className="study-card-top"><span className="flashcard-label">{currentCard.statement_combinations ? "STATEMENT COMBINATIONS" : quizTypeLabel(quizKind(currentCard, result.type)).toUpperCase()}</span><span className="card-number" aria-live="polite" aria-atomic="true">{String(current + 1).padStart(2,"0")} <i>/</i> {String(result.items.length).padStart(2,"0")}</span></div>
+              {currentCard.practice_repeat && <p className="import-review-note">Repeat for practice</p>}
               {currentCard.answer_origin === "inferred" && <p className="import-review-note">AI-inferred answer · review for accuracy</p>}{renderQuestionImages(currentCard)}{renderCardInteraction(currentCard, result.type)}
               <MaterialCitations card={currentCard} url={result.source_url}/>
               <AnswerExplanation card={currentCard} revealed={revealed}/>
@@ -2063,14 +2108,28 @@ export default function Home() {
         progress: generationStatus.requested > 0 && generationStatus.requested >= generationStatus.completed ? Math.min(100, generationStatus.completed / generationStatus.requested * 100) : null,
         reconnect: Boolean(account && generationNeedsReconnect),
         reconnectDisabled: busy || continueBusy,
+        finishCount: account && generationStatus.can_finish && !generationStopping && !generationNeedsReconnect
+          ? generationStatus.finish_count : undefined,
+        finishBusy,
+        onFinish: () => void finishWithReadyQuestions(),
         cancel: Boolean(account),
-        cancelDisabled: !generationCanCancel || generationStopping || generationCancelBusy,
+        cancelDisabled: !generationCanCancel || generationStopping || generationCancelBusy || finishBusy,
         cancelTitle: generationStopping || generationCancelBusy ? "Stopping generation…" : generationStatus.stage === "saving" ? "Questions are being saved" : "Cancel generation",
         error: generationCancelError || undefined,
         onReconnect: () => { if (account) void restoreGeneration(authToken, account.id); },
         onCancel: () => void cancelGeneration(),
       } : null}/>
       {account && community.data && !community.data.profile?.onboarded && <Onboarding key={`setup-${account.id}`} community={community} setTheme={setColorTheme} signOut={signOut}/>}
+
+      {generationStatus?.stage === "source_choice" && generationStatus.status === "queued" && !generationStopping &&
+        <QuestionCountDialog key={generationJobId.current} unique={generationStatus.completed} total={generationStatus.requested}
+          remainingMs={generationStatus.choice_remaining_ms} onSelect={choice => {
+            const controller = generationController.current;
+            const id = generationJobId.current;
+            if (!controller || !id) throw new Error("Generation disconnected.");
+            return chooseQuestionCount(id, choice, generationOptions(authToken, controller));
+          }}/>}
+      {repeatNotice && <QuestionCountDialog {...repeatNotice} onDismiss={() => setRepeatNotice(null)}/>}
 
       {questionnaireMismatch && <div className="modal-backdrop questionnaire-mismatch-backdrop">
         <section ref={questionnaireDialog} className="questionnaire-mismatch-modal" role="alertdialog" aria-modal="true" aria-labelledby="questionnaire-mismatch-title" aria-describedby="questionnaire-mismatch-description">

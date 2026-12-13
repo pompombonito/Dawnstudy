@@ -42,7 +42,8 @@ Extract study notes from spoken explanations, demonstrations, diagrams, equation
 Cover distinct concepts throughout the video in its own language. Write compact timestamped evidence:
 one complete, self-contained fact per sentence with subjects named. Give each independent observation
 its own segment even if times coincide. Preserve terms, examples, conditions,
-and demonstrated goals, prerequisites and results. Omit logistics, ads, styling and presentation order.
+and demonstrated goals, prerequisites and results. For worked problems include givens, solution and
+reasoning together. Omit course schedules, exam logistics, ads, styling and presentation order.
 For silent footage compare frames throughout the clip. Explain separate observable patterns such as
 relative motion, orientation, alignment, changes in visible fraction, recurring landmarks, apparent size
 and shadows ONLY where visible. Compare the same landmark across different frames. Where supported,
@@ -361,11 +362,11 @@ def _timestamp(seconds):
     return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
 
 
-def _readable(blocks):
+def _readable(blocks, minimum=80):
     size = sum(len(body) for _, body in blocks)
     return 0 < size <= MAX_MATERIAL_CHARS and sum(
         char.isalnum() for _, body in blocks for char in body
-    ) >= 80
+    ) >= minimum
 
 
 def _caption_blocks(track):
@@ -401,6 +402,7 @@ def _caption_blocks(track):
 def _captions(identifier, progress):
     caption_errors = (YouTubeTranscriptApiException, requests.RequestException, ValueError, ParseError, KeyError)
     temporary = None
+    short_track = []
     with CaptionSession() as session:
         try:
             tracks = list(YouTubeTranscriptApi(http_client=session).list(identifier))
@@ -432,18 +434,28 @@ def _captions(identifier, progress):
                 continue
             if _readable(blocks):
                 return blocks
+            if _readable(blocks, minimum=24) and not short_track:
+                short_track = blocks
+    if short_track:
+        return short_track
     if temporary:
         raise temporary
     return []
 
 
-def _request_video(canonical, key, progress, model, *, long_video=False):
+def _request_video(canonical, key, progress, model, *, long_video=False, question_count=1):
     # Duration is unknown for a public URL. Reserve room for a video read,
     # then replace that estimate with the provider's reported input usage.
     ticket, delay = gemini_capacity.budget.reserve(model, 100_000)
     if delay:
         raise YouTubeTemporarilyUnavailable(delay)
     progress("extracting", "Reading the public YouTube video's audio and visuals…", model=model)
+    prompt = VIDEO_NOTES_PROMPT
+    if question_count > 1:
+        prompt += (f"\nThe learner wants {question_count} questions. Aim for at least {question_count} "
+                   "independent, testable observations when supported. Give each its own timestamped "
+                   "segment. For silent video compare different states throughout. If evidence is "
+                   "limited, give fewer. Never pad the list or repeat an observation.")
     video = {"type": "video", "uri": canonical}
     if long_video:
         video["processing"] = "agentic"
@@ -456,7 +468,7 @@ def _request_video(canonical, key, progress, model, *, long_video=False):
                 "store": False,
                 "input": [
                     video,
-                    {"type": "text", "text": VIDEO_NOTES_PROMPT},
+                    {"type": "text", "text": prompt},
                 ],
                 "response_format": {
                     "type": "text",
@@ -491,7 +503,7 @@ def _request_video(canonical, key, progress, model, *, long_video=False):
             error = data.get("error") if isinstance(data, dict) else None
             message = str(error.get("message", "")) if isinstance(error, dict) else ""
             if response.status_code == 413 or re.search(r"token count|context (?:length|window)|too (?:large|long)|input token", message, re.I):
-                return _request_video(canonical, key, progress, model, long_video=True)
+                return _request_video(canonical, key, progress, model, long_video=True, question_count=question_count)
         return []
     if isinstance(data, dict) and data.get("status") in {"in_progress", "queued"}:
         raise YouTubeTemporarilyUnavailable()
@@ -527,7 +539,7 @@ def _request_video(canonical, key, progress, model, *, long_video=False):
     ]
 
 
-def _video_notes(canonical, key, progress):
+def _video_notes(canonical, key, progress, question_count=1):
     model = os.getenv("YOUTUBE_GEMINI_MODEL", "").strip() or VIDEO_MODELS[0]
     # Different model availability, overloaded endpoints and malformed results
     # should not end a captionless job while another video reader is available.
@@ -536,21 +548,21 @@ def _video_notes(canonical, key, progress):
     for candidate in dict.fromkeys([model, *VIDEO_MODELS]):
         try:
             blocks = _request_video(canonical, key, progress, candidate,
-                                    long_video=token_pressure and candidate in AGENTIC_MODELS)
+                                    long_video=token_pressure and candidate in AGENTIC_MODELS, question_count=question_count)
         except YouTubeTemporarilyUnavailable as exc:
             temporary.append(exc)
             token_pressure |= exc.token_pressure
             if exc.shared_quota:
                 raise
             continue
-        if _readable(blocks):
+        if _readable(blocks, minimum=24):
             return blocks
     if temporary:
         raise min(temporary, key=lambda error: error.retry_after or 30)
     return []
 
 
-def extract(value, progress=lambda *args, **kwargs: None, *, prefer_video=False):
+def extract(value, progress=lambda *args, **kwargs: None, *, prefer_video=False, question_count=1):
     identifier = video_id(value)
     if identifier is None:
         raise HTTPException(422, "Paste a valid public YouTube video link.")
@@ -563,17 +575,25 @@ def extract(value, progress=lambda *args, **kwargs: None, *, prefer_video=False)
 
     readers = [captions]
     if key:
-        readers.insert(0 if prefer_video else 1, lambda: _video_notes(canonical, key, progress))
+        readers.insert(0 if prefer_video else 1, lambda: _video_notes(canonical, key, progress, question_count))
     temporary = []
+    short_track = []
     for read in readers:
         try:
             blocks = read()
         except YouTubeTemporarilyUnavailable as exc:
             temporary.append(exc)
             continue
-        if _readable(blocks):
+        if read is captions and _readable(blocks, minimum=24) and not _readable(blocks):
+            # A sparse track can be only the opening title. Prefer the actual
+            # video where available, retaining a short caption as a last resort.
+            short_track = blocks
+            continue
+        if _readable(blocks, minimum=24):
             break
     else:
+        blocks = short_track
+    if not blocks:
         if temporary:
             raise max(temporary, key=lambda error: error.retry_after or 0)
         raise HTTPException(

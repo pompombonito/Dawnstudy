@@ -5,7 +5,9 @@ import re
 QUESTION_QUALITY_INSTRUCTIONS = (
     "Test a supported property, distinction, process or application, not the layout, "
     "lists or location of the source. Each question must stand alone without a page, "
-    "timestamp or unseen visual. Never invent facts, examples or citations."
+    "timestamp or unseen visual. Skip course schedules, presenter actions and questions about "
+    "other questions. For worked problems give the facts needed to solve them and ask for the "
+    "solution or reasoning. Never invent facts, examples or citations."
 )
 
 _LOCATION = re.compile(
@@ -41,6 +43,30 @@ _OBSERVED_STEP = re.compile(
     r"(?:first|next|last)\b", re.I)
 
 
+_COURSE_SCHEDULE = re.compile(
+    r"\b(?:topic|subject|lesson|module|concept|unit|material|course|curriculum|syllabus)\b.{0,100}"
+    r"\b(?:scheduled|covered|taught|introduced|assigned|planned|discussed)\b.{0,65}"
+    r"\b(?:day|week|session|lesson|lecture|module|class|syllabus|curriculum)\b"
+    r"|\b(?:day|week|lesson|lecture|module|session)\s*#?\d+\b.{0,80}"
+    r"\b(?:topic|lesson|cover\w*|curriculum|course|syllabus|scheduled|taught|discussed)\b"
+    r"|\b(?:what|which) (?:is )?(?:the )?(?:topic|subject|focus|title) (?:of|for|on) "
+    r"(?:the )?(?:day|week|lecture|lesson|session|module)\b", re.I)
+_META_QUESTION = re.compile(
+    r"\b(?:asked|requested|sought|tested|required|being assessed|being asked for)\b.{0,60}"
+    r"\b(?:question|quiz|exam(?:ple)?|exercise|practice problem|test item)\b"
+    r"|\b(?:question|quiz|practice problem|exam item)\b.{0,65}\b(?:asks?|requests?|tests?|assesses?)\b"
+    r"|\b(?:purpose|focus|goal|subject|objective|answer) of (?:this|the) "
+    r"(?:(?:exam.style|practice|sample|example|review) )?(?:question|quiz|exercise)\b"
+    r"|\b(?:what|which .{1,35}) (?:is|was) (?:represented|depicted|shown|illustrated) by "
+    r"(?:the|this) (?:simulation|animation|video)\b", re.I)
+_MISSING_SCENARIO = re.compile(
+    r"\b(?:the|this) (?:described|aforementioned|illustrated|depicted|above|previously mentioned|shown) "
+    r"(?:[\w-]+ ){0,4}(?:scenario|topology|configuration|network|case|example|setup|diagram|experiment|system)\b"
+    r"|\b(?:what|which .{1,30}) (?:defines?|characterizes?|describes?) the (?:nature|essence) of\b"
+    r"|\b(?:scenario|topology|configuration|example|diagram|setup) (?:described|shown|given) "
+    r"(?:above|earlier|previously|in (?:the|this) (?:lesson|video|example))\b", re.I)
+
+
 def is_source_lookup_question(question: str) -> bool:
     """Catch explicit source-location trivia, without banning topic references.
 
@@ -50,7 +76,8 @@ def is_source_lookup_question(question: str) -> bool:
     """
     text = re.sub(r"\s+", " ", question).strip()
     return bool(_LOCATION.search(text) or _SOURCE_LOOKUP.search(text) or _NAVIGATION.search(text)
-                or _OBSERVED_STEP.search(text)
+                or _OBSERVED_STEP.search(text) or _COURSE_SCHEDULE.search(text)
+                or _META_QUESTION.search(text) or _MISSING_SCENARIO.search(text)
                 or (_PRESENTATION.search(text) and _ORDER.search(text)
                     and not re.match(r"^(?:why|what (?:would|will|happens|must)|which .{1,50} must)\b", text, re.I)))
 

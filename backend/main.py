@@ -44,7 +44,7 @@ from generation_jobs import GenerationAlreadyRunning, GenerationCancelled, Gener
 
 import requests
 from docx import Document
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.responses import JSONResponse
@@ -1133,7 +1133,7 @@ def _fetch_public_material_url(value: str, max_response_bytes: int | None = None
     raise HTTPException(status_code=422, detail="This website redirected too many times. Try its public page URL instead.")
 
 
-def extract_public_material_url(value: str, pages: str = "", include_images: bool = False, progress_callback=None) -> tuple[str, list[str], str, str, str, bytes, list[dict[str, Any]]]:
+def extract_public_material_url(value: str, pages: str = "", include_images: bool = False, progress_callback=None, video_question_count=1) -> tuple[str, list[str], str, str, str, bytes, list[dict[str, Any]]]:
     from youtube_material import video_id
 
     identifier = video_id(value)
@@ -1145,7 +1145,7 @@ def extract_public_material_url(value: str, pages: str = "", include_images: boo
         if cached and cached[0] == identifier:
             return cached[1]
         try:
-            material = (*extract_youtube(value, generation_progress, prefer_video=include_images), [])
+            material = (*extract_youtube(value, generation_progress, prefer_video=include_images, question_count=video_question_count), [])
         except YouTubeTemporarilyUnavailable as exc:
             if _generation_durable.get():
                 generation_defer(
@@ -1207,7 +1207,7 @@ def extract_public_material_url(value: str, pages: str = "", include_images: boo
             if article is not None:
                 page_text = article.text
                 page_title = article.title or page_title
-            else:
+            elif sum(char.isalnum() for char in page_text) < 24:
                 raise HTTPException(status_code=422, detail="That public webpage does not contain enough readable text. Try another page or upload a supported file.")
         filename = f"{page_title or parsed_url.hostname}.txt"
         text = f"[SOURCE: Website]\n{page_text}"
@@ -2306,22 +2306,23 @@ def repeats_question(question: str, previous_questions: list[str]) -> bool:
 
 
 def add_unique_items(existing: list[dict[str, Any]], candidates: list[dict[str, Any]], limit: int,
-                     excluded_questions: list[str] | None = None, *, video=False) -> int:
+                     excluded_questions: list[str] | None = None, *, video=False, compare_facts=False) -> int:
     seen = [str(item.get("question") or "") for item in existing]
     seen.extend(excluded_questions or [])
-    if video:
+    if video or compare_facts:
         from youtube_material import question_terms, repeats_video_fact
-        seen_terms = {question_terms(q) for q in seen}
+        seen_terms = {question_terms(q) for q in seen} if video else set()
     added = 0
     for item in candidates:
         question = str(item.get("question") or "")
         if repeats_question(question, seen) or len(existing) >= limit:
             continue
-        if video:
+        if video or compare_facts:
             terms = question_terms(question)
-            if (len(terms) >= 5 and terms in seen_terms) or repeats_video_fact(item, existing):
+            if (video and len(terms) >= 5 and terms in seen_terms) or repeats_video_fact(item, existing):
                 continue
-            seen_terms.add(terms)
+            if video:
+                seen_terms.add(terms)
         seen.append(question)
         existing.append(item)
         added += 1
@@ -2428,7 +2429,23 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
     attempt_policy = ProviderAttemptPolicy()
     source_window_cycles = 0
     recovery_rounds = 0
-    insufficient_video = defaultdict(int)
+    allow_short = bool(state and state.get("source_choice"))
+    # Only explicit source exhaustion or consistently duplicate validated
+    # candidates count. Quota errors, truncated JSON and invalid answers do not.
+    exhausted = state.setdefault("exhausted", defaultdict(int)) if allow_short else defaultdict(int)
+    source_count = getattr(prompt_builder, "source_window_count", 1)
+    has_prior = bool(state and state.get("has_prior_cards"))
+
+    def all_spent():
+        return len(exhausted) == source_count and min(exhausted.values()) >= 2
+
+    def limited_result():
+        if completed or has_prior:
+            return {"title": title, "items": completed, "insufficient_source": True}, used_models, fallback, True
+        source = "video" if video_excerpt else "material"
+        raise HTTPException(422, f"This {source} didn't provide enough new evidence for the selected quiz. "
+                                 "Try a broader focus or add more study material.")
+
     if blueprint_plan:
         blueprint_plan.restart_pass()
     statement_combinations = "statements" in schema.get("properties", {}).get("items", {}).get("items", {}).get("properties", {})
@@ -2489,7 +2506,7 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
                     if blueprint_plan.has_postponed_work(completed) and durable:
                         generation_defer(60, "The remaining topics need more source-checked answers. Retrying with your verified questions kept…")
                     if completed or blueprint_plan.prior:
-                        return {"title": title, "items": completed}, used_models, fallback, True
+                        return {"title": title, "items": completed, "insufficient_source": True}, used_models, fallback, True
                     raise HTTPException(422, "The selected study material did not support the topics needed by this Table of Specifications. Add the course readings it lists or broaden the selected pages.")
                 if blueprint_plan.topic != previous_topic:
                     source_window_cycles = recovery_rounds = 0
@@ -2508,10 +2525,9 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
             if video_excerpt and not blueprint_plan and completed and not video_excerpt()[1].strip():
                 # Only structured video notes with every observation already
                 # tested produce an empty excerpt. Don't pay for another call.
-                count = getattr(prompt_builder, "source_window_count", 1)
-                insufficient_video[video_excerpt()[0]] = 2
-                if len(insufficient_video) == count and min(insufficient_video.values()) >= 2:
-                    return {"title": title, "items": completed, "insufficient_source": True}, used_models, fallback, True
+                exhausted[video_excerpt()[0]] = 2
+                if all_spent():
+                    return limited_result()
                 prompt_builder.advance_source_window(len(completed))
                 continue
             prompt += "\n" + QUESTION_QUALITY_INSTRUCTIONS
@@ -2558,20 +2574,14 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
                         blueprint_plan.report_insufficient()
                         empty_attempts = 0
                         continue
-                    if video_excerpt:
-                        # Explicit exhaustion isn't a broken JSON response. Try
-                        # another reader/window, without splitting the same request.
-                        section = video_excerpt()[0]
+                    if video_excerpt or allow_short:
+                        section = video_excerpt()[0] if video_excerpt else prompt_builder.window_index()
                         exhausted_windows.add(section)
-                        insufficient_video[section] += 1
-                        count = getattr(prompt_builder, "source_window_count", 1)
-                        if len(insufficient_video) == count and min(insufficient_video.values()) >= 2:
-                            if completed:
-                                return {"title": title, "items": completed, "insufficient_source": True}, used_models, fallback, True
-                            raise HTTPException(422, "This video didn't provide enough new evidence for the selected quiz. "
-                                                     "Try a broader focus, another video, or a more complete transcript.")
+                        exhausted[section] += 1
+                        if all_spent():
+                            return limited_result()
                         pending = pending or (model_id, "incomplete")
-                        if (len(exhausted_windows) < count
+                        if (len(exhausted_windows) < source_count
                                 and prompt_builder.advance_source_window(len(completed))):
                             continue
                         break
@@ -2675,7 +2685,8 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
                 if len(candidates) < before_quality:
                     output_feedback[model_id] = "video_quality"
             item_limit = min(question_count, len(completed) + batch) if blueprint_plan else question_count
-            added = add_unique_items(completed, candidates, item_limit, excluded_questions, video=bool(video_excerpt))
+            added = add_unique_items(completed, candidates, item_limit, excluded_questions, video=bool(video_excerpt),
+                                     compare_facts=allow_short)
             if video_excerpt and received_count and added < min(batch, received_count):
                 output_feedback[model_id] = "video_quality"
             if received_count:
@@ -2687,7 +2698,7 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
                 adaptive_batch_size = min(batch_size, adaptive_batch_size * 2)
                 full_batches = 0
             if added:
-                insufficient_video.clear()
+                exhausted.clear()
                 exhausted_windows.clear()
                 rate_retries[provider] = 0
                 rate_retries[(provider, model)] = 0
@@ -2704,6 +2715,22 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
                 if checkpoint:
                     checkpoint({"title": title, "items": completed, "models_used": used_models})
             else:
+                if allow_short and not failed and candidates and (completed or has_prior):
+                    # A second all-duplicate pass can confirm exhaustion even
+                    # when a model ignores the empty-items instruction.
+                    if blueprint_plan:
+                        section = (blueprint_plan.topic.id, blueprint_plan.index)
+                        exhausted[section] += 1
+                        if exhausted[section] >= 2:
+                            blueprint_plan.report_insufficient()
+                            continue
+                    else:
+                        section = prompt_builder.window_index()
+                        exhausted[section] += 1
+                        if all_spent():
+                            return limited_result()
+                        if exhausted[section] >= 2 and prompt_builder.advance_source_window(len(completed)):
+                            continue
                 empty_attempts += 1
                 # Smaller responses fit provider limits more reliably and give
                 # the model fewer chances to drift from the supplied evidence.
@@ -2738,7 +2765,7 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
             # the next one instead of returning the same partial set forever.
             advance_source_window = getattr(prompt_builder, "advance_source_window", None)
             source_window_count = blueprint_plan.window_count if blueprint_plan else getattr(prompt_builder, "source_window_count", 1)
-            if (len(insufficient_video) < source_window_count
+            if (len(exhausted) < source_window_count
                     and callable(advance_source_window) and source_window_cycles < source_window_count - 1
                     and advance_source_window(len(completed))):
                 source_window_cycles += 1
@@ -3191,12 +3218,43 @@ def questionnaire_format_preview(raw_files, page_ranges, target, existing_items=
             if item["questionnaire_index"] not in existing]
 
 
+def complete_limited_set(result, choice):
+    """Finalize from checked cards only. No additional inference or invented answers."""
+    originals = result["items"]
+    target = result["requested_count"]
+    result["incomplete"] = False
+    if choice == "unique":
+        result["requested_count"] = len(originals)
+        return
+    repeats = []
+    coverage = result.get("blueprint_coverage", [])
+    for row in coverage:
+        pool = [item for item in originals if item.get("blueprint_topic") == row["topic_id"]]
+        if pool:
+            for i in range(row["requested"] - row["completed"]):
+                repeats.append(pool[i % len(pool)])
+    # Missing TOS topics cannot be invented. Use real questions from the
+    # supported topics and leave unsupported topics explicitly uncovered.
+    if coverage and len(originals) + len(repeats) < target:
+        result["notices"].append("Some TOS topics had no supporting material. Repeats cover other topics.")
+    while len(originals) + len(repeats) < target:
+        repeats.append(originals[len(repeats) % len(originals)])
+    copies = [{**deepcopy(item), "card_id": str(uuid4()), "practice_repeat": True}
+              for item in repeats[:target - len(originals)]]
+    result["items"] = originals + randomize_choice_options(copies, result["type"])
+    for row in coverage:
+        row["completed"] = sum(item.get("blueprint_topic") == row["topic_id"] for item in result["items"])
+    result["notices"].append(f"The material supported {len(originals)} distinct "
+                             f"{'question' if len(originals) == 1 else 'questions'}. "
+                             f"The rest repeat for practice.")
+
+
 def persist_generation_result(result, user):
     if _persist_generation.get():
         ready = _generation_ready.get()
+        begin_generation_commit()
         if ready:
             ready(result)
-        begin_generation_commit()
         generation_progress("saving", "Saving your study set…", len(result["items"]))
         try:
             if _generation_result_id.get():
@@ -3204,12 +3262,12 @@ def persist_generation_result(result, user):
             else:
                 result.update(add_study_set(SavedStudySet(**result), user))
         except HTTPException as exc:
-            if _generation_durable.get() and exc.status_code in {429, 500, 502, 503, 504}:
+            if _generation_durable.get() and exc.status_code in {404, 408, 429, 500, 502, 503, 504}:
                 checkpoint = _generation_checkpoint.get()
                 if checkpoint:
                     checkpoint(result)
                 generation_progress("waiting", "Your questions are ready. Waiting to sync them to your library…", len(result["items"]))
-                generation_defer(30, "Your questions are ready. Retrying library sync…")
+                generation_defer(30, "Your questions are ready. We’ll retry saving automatically…")
             result["persistence_error"] = str(exc.detail)
     check_generation_cancelled()
     return result
@@ -3368,7 +3426,7 @@ def generate(
             generation_progress("reading", f"Reading public material · PDF page {page_number} ({position} of {selected_count} selected)…")
         excerpt, source_labels, page_title, final_source_url, filename, raw, material_figures = extract_public_material_url(
             source_url, ranges.get("0", ""), include_images=include_images,
-            progress_callback=report_public_pdf_read_progress,
+            progress_callback=report_public_pdf_read_progress, video_question_count=question_count,
         )
         if not filename.endswith(".youtube"):
             excerpt, source_labels = qualify_source_labels(filename, excerpt, source_labels)
@@ -3431,7 +3489,10 @@ def generate(
         if skipped_pages:
             result.setdefault("notices", []).append("Skipped unreadable pages: " + ", ".join(skipped_pages) + ". Other readable pages were imported.")
         return persist_generation_result(result, user)
-    if len(re.sub(r"\s+", "", re.sub(r"\[SOURCE: [^\]]+\]", "", text))) < 80 and not (include_images and figures):
+    allow_short = bool(state and state.get("source_choice"))
+    readable = re.sub(r"\[SOURCE: [^\]]+\]", "", text)
+    too_short = sum(char.isalnum() for char in readable) < 24 if allow_short else len(re.sub(r"\s+", "", readable)) < 80
+    if too_short and not (include_images and figures):
         raise HTTPException(status_code=422, detail="Not enough readable text was found after text extraction and OCR. Use a clearer copy or select other pages.")
     material_fingerprint = hashlib.sha256((user["user_id"] + "\0" + "|".join(sorted(hashes))).encode()).hexdigest()
     if expected_material_fingerprint and expected_material_fingerprint != material_fingerprint:
@@ -3497,7 +3558,7 @@ def generate(
 
     generation_progress("preparing", "Preparing your selected topic and question format…")
     schema, contract = study_contract(format, statement_combinations, bool(described_figures),
-                                      bool(blueprint or youtube_source))
+                                      bool(blueprint or youtube_source or allow_short))
     # Keep each figure ID adjacent to its description without repeating the
     # description in a second JSON block on every provider attempt.
     windows = source_windows(
@@ -3542,7 +3603,7 @@ def generate(
         active_excerpt = batch_text
         topic = blueprint_plan.topic if blueprint_plan else None
         prompt = study_prompt(remaining, contract, difficulty, focus_topic.strip(), batch_text,
-                              web_context, youtube_source, topic,
+                              web_context, youtube_source, topic, allow_short=allow_short,
                               choice=format in {"multiple_choice", "checkbox"} and not statement_combinations)
         if youtube_source and completed and not statement_combinations:
             tested = [item["answer"][:100] for item in completed[-5:]]
@@ -3566,6 +3627,7 @@ def generate(
 
     prompt_for_remaining.advance_source_window = advance_source_window_after_provider_cycle
     prompt_for_remaining.source_window_count = len(windows)
+    prompt_for_remaining.window_index = lambda: window_index
     auto_model = None
     auto_reason = None
     selected_model = model
@@ -3608,7 +3670,7 @@ def generate(
                 fallback_options["video_excerpt"] = lambda: (window_index, current_excerpt())
             payload, used_models, fallback, incomplete = generate_with_fallback(
                 prompt_for_remaining, schema, selected_model, question_count, excluded_questions, format, **fallback_options)
-            if youtube_source and payload.get("insufficient_source"):
+            if youtube_source and not allow_short and payload.get("insufficient_source"):
                 figure_notices.append("The video didn't support more distinct questions. Try a broader topic or a fuller transcript.")
         finally:
             _generation_checkpoint.reset(checkpoint_token)
@@ -3644,6 +3706,10 @@ def generate(
             "previous_question_count": len(excluded_questions),
             "usage": {"remaining": None, "limit": None, "resets_at": None, "unlimited": True},
         }
+        if allow_short and incomplete and payload.get("insufficient_source"):
+            # The worker merges any earlier set before asking the learner.
+            result["needs_count_choice"] = True
+            return result
         return persist_generation_result(result, user)
 
     if state is not None:
@@ -3667,6 +3733,7 @@ async def start_generation_job(
     questionnaire_type_confirmed: bool = Form(False),
     questionnaire_type_policy: Literal["convert", "mixed"] = Form("convert"),
     client_request_id: str = Form("", max_length=100),
+    source_choice: bool = Form(False),
     checkpoint_json: str = Form("", max_length=20_000_000),
     statement_combinations: bool = Form(False),
     quiz_blueprint: UploadFile | None = File(None),
@@ -3857,6 +3924,9 @@ async def start_generation_job(
 
     ready_result = None
     job_state = {
+        "source_choice": source_choice is True and input_mode == "notes" and (not existing_questions or bool(base_set))
+                         and not any(item.get("imported") for item in (base_set or {}).get("items", [])),
+        "has_prior_cards": bool(base_set and base_set["items"]),
         "quiz_blueprint": blueprint,
         "quiz_blueprint_digest": blueprint_digest,
         "blueprint_target": target_count,
@@ -3866,6 +3936,13 @@ async def start_generation_job(
     def remember_ready(result):
         nonlocal ready_result
         ready_result = deepcopy(result)
+        if not result.get("needs_count_choice") and not result.get("incomplete"):
+            # A browser can recover a finished save after a process restart
+            # without re-submitting the original (possibly larger) count.
+            final = deepcopy(result)
+            final.update(id=base_set["id"] if base_set else job_id, ready_to_save=True)
+            update({"checkpoint": final, "_finishable": False, "requested": len(final["items"]),
+                    "completed": len(final["items"])})
 
     def checkpoint(result):
         nonlocal latest_checkpoint, target_count
@@ -3875,13 +3952,21 @@ async def start_generation_job(
             identity = str(item.get("questionnaire_index", item["question"]))
             item.setdefault("card_id", hashlib.sha256((job_id + "\0" + identity).encode()).hexdigest()[:32])
         snapshot = deepcopy(result)
-        if base_set:
+        if ready_result is not None and not snapshot.get("incomplete"):
+            snapshot["ready_to_save"] = True
+        if base_set and snapshot.get("continued_set_id") != base_set["id"]:
             snapshot = merge_continued_generation(base_set, snapshot)
         snapshot.setdefault("id", base_set["id"] if base_set else job_id)
         latest_checkpoint = snapshot
         target_count = snapshot.get("requested_count") or target_count
         ready_count = sum(not item.get("explanation_pending", False) for item in snapshot["items"])
-        update({"checkpoint": snapshot, "completed": ready_count, "requested": target_count})
+        # Never replace a continued set with fewer cards than it already owns.
+        # Client-only legacy continuations lack a server-owned base to merge.
+        can_finish = (ready_result is None and (not existing_questions or bool(base_set))
+                      and (not base_set or (ready_count > len(base_set["items"]) and
+                           not any(item.get("explanation_pending") for item in base_set["items"]))))
+        update({"checkpoint": snapshot, "completed": ready_count, "requested": target_count,
+                "_ready_count": ready_count, "_finishable": can_finish})
 
     if latest_checkpoint:
         # A restarted process must expose the retained count even while the
@@ -3915,8 +4000,13 @@ async def start_generation_job(
             _generation_retry_timers[job_id] = timer
         timer.start()
 
+    def resume_choice(choice):
+        job_state["count_choice"] = choice
+        enqueue()
+
     def run():
         uploads = []
+        awaiting_choice = False
         deferred = None
         seed = deepcopy(latest_checkpoint)
         if seed and base_set and input_mode != "questionnaire":
@@ -3942,20 +4032,32 @@ async def start_generation_job(
                 uploads = [UploadFile(filename=name, file=BytesIO(raw)) for name, raw in captured]
             check_generation_cancelled()
             if ready_result is not None:
-                result = persist_generation_result(deepcopy(ready_result), user)
+                result = deepcopy(ready_result)
+                if result.pop("needs_count_choice", False):
+                    complete_limited_set(result, job_state["count_choice"])
+                    update({"requested": result["requested_count"], "completed": len(result["items"])})
+                result = persist_generation_result(result, user)
             else:
                 result = generate(file=None, files=uploads, source_url=source_url, page_ranges=page_ranges, focus_topic=focus_topic, format=format, use_web=use_web, model=model, question_count=question_count, difficulty=difficulty, existing_questions=existing_questions, expected_material_fingerprint=expected_material_fingerprint, include_images=include_images, user=user, input_mode=input_mode, questionnaire_type_confirmed=questionnaire_type_confirmed, questionnaire_type_policy=questionnaire_type_policy, statement_combinations=statement_combinations)
-            if base_set:
+            if base_set and result.get("continued_set_id") != base_set["id"]:
                 result = merge_continued_generation(base_set, result)
+            if result.get("needs_count_choice"):
+                if not result["items"]:
+                    raise HTTPException(422, "Add more study material to create a supported question.")
+                checkpoint(result)
                 remember_ready(result)
+                awaiting_choice = True
+                return
+            if base_set:
                 begin_generation_commit()
+                remember_ready(result)
                 update({"stage": "saving", "message": "Saving your updated study set…", "completed": len(result["items"])})
                 try:
                     result.update(extend_study_set(study_set_id, SavedStudySet(**result), user))
                 except HTTPException as exc:
-                    if exc.status_code in {429, 500, 502, 503, 504}:
+                    if exc.status_code in {404, 408, 429, 500, 502, 503, 504}:
                         checkpoint(result)
-                        generation_defer(30, "Your questions are ready. Retrying library sync…")
+                        generation_defer(30, "Your questions are ready. We’ll retry saving automatically…")
                     result["persistence_error"] = str(exc.detail)
             begin_generation_commit()
             completed = len(result["items"])
@@ -4020,6 +4122,11 @@ async def start_generation_job(
             # its admission slot after the worker has actually stopped.
             if generation_jobs.is_cancelled(job_id):
                 generation_jobs.finish_cancelled(job_id)
+            elif awaiting_choice:
+                # Release the original files and prompt closure before the timer
+                # can submit another worker. The immutable result is sufficient.
+                if not generation_jobs.offer_source_choice(job_id, len(ready_result["items"]), target_count, resume_choice):
+                    generation_jobs.finish_cancelled(job_id)
         if deferred is not None:
             schedule_retry(deferred)
     with _generation_inputs_lock:
@@ -4076,6 +4183,56 @@ def acknowledge_generation_job(job_id: str, user: dict[str, str] = Depends(authe
     if not generation_jobs.acknowledge(job_id, user["user_id"]):
         raise HTTPException(status_code=404, detail="Generation not found.")
     return {"ok": True}
+
+
+def save_finished_checkpoint(job_id, result, user):
+    """A slow provider can finish its call independently of this idempotent save."""
+    try:
+        result.update(extend_study_set(result["id"], SavedStudySet(**result), user))
+    except HTTPException as exc:
+        if exc.status_code in {404, 408, 429, 500, 502, 503, 504}:
+            generation_jobs.update(job_id, finishing=True, message="Your questions are ready. We’ll retry saving automatically…")
+            timer = threading.Timer(30, lambda: save_finished_checkpoint(job_id, result, user))
+            timer.daemon = True
+            timer.start()
+            return
+        result["persistence_error"] = str(exc.detail)
+    except Exception as exc:
+        # Keep the editable copy available for automatic browser sync.
+        print(f"Early finish storage error: {type(exc).__name__}")
+        result["persistence_error"] = "The library is temporarily unavailable."
+    generation_jobs.update(job_id, finishing=True, status="complete", stage="complete", result=result,
+                           message="Your questions are ready.")
+
+
+@app.post("/api/generation-jobs/{job_id}/finish", status_code=202)
+def finish_generation_job(job_id: str, tasks: BackgroundTasks, user: dict[str, str] = Depends(authenticated_user)):
+    job, snapshot = generation_jobs.claim_finish(job_id, user["user_id"])
+    if not job:
+        raise HTTPException(404, "Generation not found.")
+    if snapshot:
+        with _generation_inputs_lock:
+            timer = _generation_retry_timers.pop(job_id, None)
+            if timer:
+                timer.cancel()
+            _generation_inputs.pop(job_id, []).clear()
+            _generation_input_sizes.pop(job_id, None)
+        if not any(item.get("imported") for item in snapshot["items"]):
+            snapshot["items"] = randomize_choice_options(snapshot["items"], snapshot["type"])
+        tasks.add_task(save_finished_checkpoint, job_id, snapshot, user)
+    elif job["stage"] not in {"saving", "complete"}:
+        raise HTTPException(409, "The question count changed. Check the current progress.")
+    return {"job_id": job_id, "stage": job["stage"]}
+
+
+@app.post("/api/generation-jobs/{job_id}/count")
+def choose_generation_count(job_id: str, choice: Literal["unique", "full"], user: dict[str, str] = Depends(authenticated_user)):
+    selected = generation_jobs.choose_count(job_id, user["user_id"], choice)
+    if selected is None:
+        raise HTTPException(404, "Generation not found.")
+    if not selected:
+        raise HTTPException(409, "This generation is not waiting for a question count.")
+    return {"choice": selected}
 
 
 @app.post("/api/generation-jobs/{job_id}/cancel")
