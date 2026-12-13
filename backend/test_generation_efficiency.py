@@ -203,3 +203,13 @@ class BatchingTests(unittest.TestCase):
                      "In the closer view of the telescope, what does it orbit?"):
             self.assertFalse(is_study_question(dict(item, question=stem), "multiple_choice"))
         self.assertTrue(is_study_question(dict(item, question="Which lunar phase follows the last quarter as the illuminated area shrinks?"), "multiple_choice"))
+
+    def test_video_choice_rejects_unsupported_absence_and_list_keys(self):
+        item = {"question": "What phases does the moon transition between?",
+                "answer": "New moon, crescent, quarter, gibbous, and full moon phases",
+                "source_evidence": "Illumination changes from new to full and back, passing through the crescent, quarter and gibbous phases.",
+                "explanation": "The fraction illuminated increases on the way to full moon."}
+        self.assertFalse(is_study_question(item, "multiple_choice"))
+        for stem in ("Which of the following is incorrect?", "All are lunar phases EXCEPT which one?",
+                     "Which phase isn’t included?", "Which phase does the Moon not enter?"):
+            self.assertFalse(is_study_question(dict(item, question=stem, answer="New moon"), "multiple_choice"))

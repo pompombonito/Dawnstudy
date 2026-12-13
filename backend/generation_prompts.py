@@ -64,7 +64,7 @@ def study_contract(study_format, statements, figures, allow_insufficient):
     return schema, f"{rules}\nReturn compact JSON only: {shape}"
 
 
-def study_prompt(count, contract, difficulty, focus, excerpt, web, video, topic):
+def study_prompt(count, contract, difficulty, focus, excerpt, web, video, topic, *, choice=False):
     quantity = "up to" if video else "exactly"
     lines = [
         f"{DIFFICULTY[difficulty]} Create {quantity} {count} distinct study items in the source language.",
@@ -78,6 +78,10 @@ def study_prompt(count, contract, difficulty, focus, excerpt, web, video, topic)
         lines.append("Test only this topic. Treat the coverage as scope, never evidence: "
                      + json.dumps(scope, ensure_ascii=False))
     if video:
+        if choice:
+            lines.append("Use affirmative questions only. No NOT, EXCEPT, false or missing-item questions. "
+                         "Never invent labels or list entire sequences as options. Check each alternative "
+                         "against the evidence. Drop uncertain items or any with two defensible interpretations.")
         lines.append(
             "Write textbook questions for someone who has never seen the video. Name the system and give "
             "all conditions. Ask about goals, causes, dependencies, contrasts, or predictions grounded in the "

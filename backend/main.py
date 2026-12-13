@@ -3530,7 +3530,8 @@ def generate(
         active_excerpt = batch_text
         topic = blueprint_plan.topic if blueprint_plan else None
         prompt = study_prompt(remaining, contract, difficulty, focus_topic.strip(), batch_text,
-                              web_context, youtube_source, topic)
+                              web_context, youtube_source, topic,
+                              choice=format in {"multiple_choice", "checkbox"} and not statement_combinations)
         if youtube_source and completed and not statement_combinations:
             tested = [item["answer"][:100] for item in completed[-5:]]
             prompt += "\nAlready tested answers (avoid equivalent facts): " + json.dumps(tested, ensure_ascii=False)

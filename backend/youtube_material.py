@@ -121,6 +121,17 @@ _VISUAL_LOOKUP = re.compile(
 )
 
 
+# Absence from a summary is not evidence of a negative. Avoid inverse
+# answer keys altogether for generated video choices. Statement combinations
+# explicitly validate true and false statements under their own contract.
+_INVERSE_CHOICE = re.compile(
+    r"\b(?:except|false|untrue|incorrect|inaccurate|never|least likely|not true|not correct|"
+    r"not included|not part|not among|not supported|not associated)\b"
+    r"|\b(?:which|what|select|identify|choose)\b[^?]{0,200}?\b(?:not|isn't|aren't|doesn't|don't|didn't|cannot)\b",
+    re.I,
+)
+
+
 _QUESTION_FILLER = frozenset(
     "what which the a an does do is are in as of by to from this that video course material "
     "identify identifies describe describes according share".split()
@@ -171,6 +182,8 @@ def repeats_video_fact(item, previous):
         same_topic = common >= 3 and common >= .5 * min(len(stem), len(prior_stem))
         overlap = len(quote & prior)
         same_fact = overlap >= 3 and overlap >= .75 * min(len(quote), len(prior))
+        if same_fact and same_topic and quote == prior:
+            return True
         if same_answer and (same_fact or same_topic):
             return True
         if same_fact and same_topic and set(answer).intersection(prior_answer):
@@ -194,6 +207,14 @@ def is_study_question(item, study_format):
         if _GEOMETRY.search(claim) and not _PROJECTED.search(item["question"]):
             return False
     if study_format in {"multiple_choice", "checkbox"}:
+        if not item.get("statement_combinations"):
+            stem = item["question"].replace("’", "'")
+            if _INVERSE_CHOICE.search(stem):
+                return False
+            # A list of names or stages as the key invites made-up labels and
+            # turns the longest option into a clue. Test one relationship instead.
+            if study_format == "multiple_choice" and item["answer"].count(",") >= 3:
+                return False
         explanation = (item.get("explanation") or "").strip().casefold()
         answer = item["answer"].strip().casefold()
         if not explanation or explanation.rstrip(" .!") == answer.rstrip(" .!"):

@@ -173,6 +173,22 @@ class YouTubeDeliveryTests(unittest.TestCase):
                          [LIGHT["question"], SUGARS["question"]])
         self.assertEqual(self.provider.call_count, 3)
 
+    def test_matching_quote_cannot_validate_an_inverted_key(self):
+        evidence = "The moon progresses through new, crescent, quarter, gibbous and full phases as illumination changes."
+        self.reader.return_value = video_response([{"start_seconds": 0, "notes": evidence}])
+        bad = dict(question="Which phase does the moon NOT transition through during its waxing and waning cycle?",
+                   answer="New moon", options=["Quarter", "Crescent", "New moon", "Full"],
+                   explanation="The moon moves through all these phases and never skips the new moon stage.",
+                   source_evidence=evidence)
+        good = dict(bad, question="Which phase comes after a waxing crescent as illumination increases?",
+                    answer="Quarter", explanation="A quarter falls between the crescent and the gibbous phases.")
+        self.provider.side_effect = [completion(bad), completion(good)]
+        job = self.submit()
+        self.assertEqual(job["status"], "complete", job)
+        self.assertEqual(job["result"]["items"][0]["question"], good["question"])
+        self.assertEqual(self.provider.call_count, 2)
+        self.reader.assert_called_once()
+
     def test_recall_of_lecture_order_is_replaced_while_good_cards_survive(self):
         trivia = dict(LIGHT, question="What is the initial step performed on R1 after introducing "
                                      "the network topology in the CCNA 200–301 lab series?")
