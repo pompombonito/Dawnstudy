@@ -89,7 +89,8 @@ def study_prompt(count, contract, difficulty, focus, excerpt, web, video, topic,
             "question and answer. For periodic processes give a known state and "
             "direction of change, then ask what follows or what stays constant. Never ask for starting, "
             "middle or ending frames, presenter actions, visual styling or camera angles. No references to "
-            "a demonstration, animation or unspecified sequence. Distinguish appearance from actual shape "
+            "observations, segments or the source. A repeated cycle has no inherent first or last state. "
+            "Ask about what changes, not which states were present. Distinguish appearance from actual shape "
             "or size. Cite one video section per quote. Explain with an additional supporting fact or "
             "contrast. Use credible alternatives from the same topic without absurd extremes."
         )

@@ -372,7 +372,7 @@ export default function CompanionDock({
       {generation && generationVisible && !open && (
         <div className="buddy-bubble buddy-generation-bubble">
           <button className="generation-hide" type="button" onClick={() => setGenerationVisible(false)}
-            aria-label={generation.title + ". " + generation.detail + ". Tap to hide status."}
+            aria-label={generation.title.replace(/[.\u2026]+$/, "") + ". " + generation.detail + ". Tap to hide status."}
             aria-live="polite" aria-atomic="true" title="Tap to hide status">
             <span className="generation-bubble-heading"><i className="generation-status-pulse"/><strong>{generation.title}</strong></span>
             <span className="generation-bubble-detail">{generation.detail}</span>

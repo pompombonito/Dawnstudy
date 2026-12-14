@@ -51,7 +51,7 @@ export default function QuestionCountDialog({ unique, total, remainingMs, onSele
     <div className="count-heading"><Icon size={21} aria-hidden="true"/><h2 id="count-title">
       {onSelect ? "How many questions would you like?" : "Your study set is ready"}
     </h2></div>
-    <p id="count-detail">Your material supports <strong>{count}</strong> without repeats. {onSelect
+    <p id="count-detail">We found <strong>{count}</strong> without repeats. {onSelect
       ? <>To reach <strong>{total}</strong>, we’ll repeat some for practice.</>
       : <>We repeated some for practice to reach <strong>{total}</strong>.</>}</p>
     {onSelect ? <>

@@ -68,7 +68,7 @@ class YouTubeDeliveryTests(unittest.TestCase):
         saved = self.fixture.fixture.sets[self.fixture.request_id]
         self.assertEqual(saved["source_url"], CANONICAL)
         self.assertEqual([item["source_refs"] for item in saved["items"]], [
-            ["AI-extracted YouTube notes · 00:08"], ["AI-extracted YouTube notes · 01:30"]])
+            ["AI-extracted YouTube notes · Note 1"], ["AI-extracted YouTube notes · Note 2"]])
         for item in saved["items"]:
             self.assertEqual(len(set(item["options"])), 4)
             self.assertIn(item["answer"], item["options"])
@@ -123,7 +123,7 @@ class YouTubeDeliveryTests(unittest.TestCase):
         self.assertEqual(waiting["stage"], "waiting", waiting)
         self.assertEqual(waiting["completed"], 1)
         first = waiting["checkpoint"]["items"][0]
-        self.assertEqual(first["source_refs"], ["AI-extracted YouTube notes · 00:08"])
+        self.assertEqual(first["source_refs"], ["AI-extracted YouTube notes · Note 1"])
         delivery.ManualTimer.pending[-1].fire()
         result = self.fixture.job()["result"]
         self.assertEqual(self.reader.call_count, 2)
@@ -217,7 +217,20 @@ class YouTubeDeliveryTests(unittest.TestCase):
             self.assertEqual(card["correct_answer"], LIGHT["answer"])
             self.assertCountEqual(card["options"], LIGHT["options"])
             self.assertEqual(card["explanation"], LIGHT["explanation"])
-            self.assertEqual(card["source_refs"], ["AI-extracted YouTube notes · 00:08"])
+            self.assertEqual(card["source_refs"], ["AI-extracted YouTube notes · Note 1"])
+
+    def test_footage_recall_only_refills_do_not_spin_or_become_repeats(self):
+        trivia = dict(SUGARS, question="What specific product is observed during the documented segments?")
+        self.provider.side_effect = [completion(LIGHT)] + [completion(trivia)] * 3
+        job = self.submit(10, source_choice="true")
+        self.assertEqual(job["stage"], "source_choice", job)
+        self.assertEqual(job["completed"], 1)
+        delivery.ManualTimer.pending[0].fire()
+        result = self.fixture.job()["result"]
+        self.assertEqual(len(result["items"]), 10)
+        self.assertEqual({card["question"] for card in result["items"]}, {LIGHT["question"]})
+        self.reader.assert_called_once()
+        self.assertEqual(self.provider.call_count, 4)
 
     def test_insufficient_source_is_not_mistaken_for_a_quota_reset(self):
         self.provider.side_effect = [completion(LIGHT)] + [completion(insufficient=True)] * 10
@@ -266,5 +279,5 @@ class YouTubeDeliveryTests(unittest.TestCase):
         self.provider.side_effect = reply
         job = self.submit()
         self.assertEqual(job["status"], "complete", job)
-        self.assertEqual(job["result"]["items"][0]["source_refs"], ["AI-extracted YouTube notes · 07:00"])
+        self.assertEqual(job["result"]["items"][0]["source_refs"], ["AI-extracted YouTube notes · Note 3"])
         self.assertGreater(self.provider.call_count, 1)

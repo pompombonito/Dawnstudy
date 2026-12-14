@@ -2430,8 +2430,9 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
     source_window_cycles = 0
     recovery_rounds = 0
     allow_short = bool(state and state.get("source_choice"))
-    # Only explicit source exhaustion or consistently duplicate validated
-    # candidates count. Quota errors, truncated JSON and invalid answers do not.
+    # Count evidence exhaustion, repeated valid duplicates or repeated grounded
+    # video trivia separately from quota, transport and answer validation errors.
+    trivia_attempts = state.setdefault("video_trivia", defaultdict(int)) if allow_short and video_excerpt else defaultdict(int)
     exhausted = state.setdefault("exhausted", defaultdict(int)) if allow_short else defaultdict(int)
     source_count = getattr(prompt_builder, "source_window_count", 1)
     has_prior = bool(state and state.get("has_prior_cards"))
@@ -2678,9 +2679,11 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
                 candidates = blueprint_plan.accept_candidates(candidates)
             elif video_excerpt:
                 candidates = list(grounded_candidates(candidates, video_excerpt()[1]))
+            only_clip_recall = False
             if video_excerpt:
-                from youtube_material import is_study_question
+                from youtube_material import is_study_question, is_video_lookup
                 before_quality = len(candidates)
+                only_clip_recall = bool(candidates) and all(is_video_lookup(item["question"]) for item in candidates)
                 candidates = [item for item in candidates if is_study_question(item, study_format)]
                 if len(candidates) < before_quality:
                     output_feedback[model_id] = "video_quality"
@@ -2698,6 +2701,7 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
                 adaptive_batch_size = min(batch_size, adaptive_batch_size * 2)
                 full_batches = 0
             if added:
+                trivia_attempts.clear()
                 exhausted.clear()
                 exhausted_windows.clear()
                 rate_retries[provider] = 0
@@ -2715,6 +2719,18 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
                 if checkpoint:
                     checkpoint({"title": title, "items": completed, "models_used": used_models})
             else:
+                if allow_short and not failed and only_clip_recall and (completed or has_prior) and not blueprint_plan:
+                    # An exhausted clip can keep yielding grounded descriptions
+                    # of the footage. Give the model corrective feedback and try
+                    # again before offering the set that passed the checks.
+                    section = prompt_builder.window_index()
+                    trivia_attempts[section] += 1
+                    if trivia_attempts[section] >= 3:
+                        exhausted[section] = 2
+                        if all_spent():
+                            return limited_result()
+                        if prompt_builder.advance_source_window(len(completed)):
+                            continue
                 if allow_short and not failed and candidates and (completed or has_prior):
                     # A second all-duplicate pass can confirm exhaustion even
                     # when a model ignores the empty-items instruction.
@@ -3244,7 +3260,7 @@ def complete_limited_set(result, choice):
     result["items"] = originals + randomize_choice_options(copies, result["type"])
     for row in coverage:
         row["completed"] = sum(item.get("blueprint_topic") == row["topic_id"] for item in result["items"])
-    result["notices"].append(f"The material supported {len(originals)} distinct "
+    result["notices"].append(f"We found {len(originals)} distinct "
                              f"{'question' if len(originals) == 1 else 'questions'}. "
                              f"The rest repeat for practice.")
 
@@ -4069,6 +4085,8 @@ async def start_generation_job(
                     outcome += " See Quiz coverage for topics that still need questions."
                 else:
                     outcome += f" The other {total - completed} could not be completed in this run. Continue generating to retry with the available models."
+            elif completed == 1:
+                outcome = "Your question is saved." if synced else "Your question is ready."
             else:
                 outcome = f"All {completed} questions are {'saved' if synced else 'ready'}."
             if not synced:
@@ -4152,7 +4170,9 @@ def recover_generation_job(user: dict[str, str] = Depends(authenticated_user)):
 def completed_generation_job(job_id, result):
     count = len(result["items"])
     requested = result.get("requested_count") or count
-    message = f"{count} of {requested} questions are saved." if result.get("incomplete") else f"All {count} questions are saved."
+    message = "Your question is saved." if count == 1 else f"All {count} questions are saved."
+    if result.get("incomplete"):
+        message = f"{count} of {requested} questions are saved."
     return {"job_id": job_id, "status": "complete", "stage": "complete", "can_cancel": False,
             "message": message,
             "completed": count, "requested": requested,

@@ -14,13 +14,17 @@ try {
     let job = { job_id: "count-test", requested: 5, completed: 2, can_cancel: true, status: "queued",
       stage: "waiting", can_finish: true, finish_count: 2, message: "Waiting for service capacity." };
     const complete = decision => {
-      const items = quiz.items.slice(0, 2);
+      const items = quiz.items.slice(0, 2).map((card, i) => ({
+        ...card, source_refs: [i ? "YouTube captions · 00:34"
+          : decision === "full" ? "AI-extracted YouTube notes · ~00:17"
+          : decision === "unique" ? "AI-extracted YouTube notes · Note 1" : "AI-extracted YouTube notes · 02:33"]
+      }));
       if (decision === "full" || decision === "timeout") {
         while (items.length < 5) items.push({ ...items[0], card_id: "copy-" + items.length, practice_repeat: true });
       }
       job = { job_id: job.job_id, status: "complete", stage: "complete", can_cancel: false,
         completed: items.length, requested: items.length, count_choice: decision, message: "Ready",
-        result: { ...quiz, items, requested_count: items.length } };
+        result: { ...quiz, source_url: "https://www.youtube.com/watch?v=3f_21N3wcX8", items, requested_count: items.length } };
     };
     await context.route("**/api/generation-jobs**", async route => {
       const request = route.request(), url = new URL(request.url());
@@ -64,6 +68,14 @@ try {
       await page.getByText("Repeat for practice", { exact: true }).waitFor();
     }
     await page.locator(".result-panel").waitFor();
+    const source = "https://www.youtube.com/watch?v=3f_21N3wcX8";
+    const citation = page.getByRole("link", { name: /AI-extracted YouTube notes/ });
+    assert.equal(await citation.getAttribute("href"), choice === "full" ? source + "&t=17s" : source);
+    assert.doesNotMatch(await citation.innerText(), /02:33|Note 1/);
+    if (choice === "finish") {
+      await page.getByRole("button", { name: "Next", exact: true }).click();
+      assert.equal(await page.getByRole("link", { name: /YouTube captions/ }).getAttribute("href"), source + "&t=34s");
+    }
     assert.equal(await page.getByRole("dialog").count(), 0);
     assert.deepEqual(posts, choice === "timeout" ? [] : [choice === "finish" ? "finish" : "count"]);
     assert.deepEqual(errors, []);

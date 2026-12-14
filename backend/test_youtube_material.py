@@ -90,7 +90,7 @@ class YouTubeTests(unittest.TestCase):
         progress = Mock()
         text, refs, _, source, *_ = extract(SHORT + "?si=private", progress)
         self.assertEqual(source, CANONICAL)
-        self.assertEqual(refs, ["AI-extracted YouTube notes · 00:00", "AI-extracted YouTube notes · 03:30"])
+        self.assertEqual(refs, ["AI-extracted YouTube notes · Note 1", "AI-extracted YouTube notes · Note 2"])
         self.assertIn(LESSON, text)
         self.assertNotIn("Ignore", text)
         self.assertEqual(self.post.call_count, 1)
@@ -100,6 +100,35 @@ class YouTubeTests(unittest.TestCase):
         self.assertEqual(request["json"]["input"][0], {"type": "video", "uri": CANONICAL})
         self.assertEqual(request["json"]["response_format"]["mime_type"], "application/json")
         self.assertEqual(progress.call_args.args[0], "reading")
+
+    def test_captionless_video_only_seeks_within_player_duration(self):
+        def player(*, http_client):
+            http_client.post("https://www.youtube.com/youtubei/v1/player")
+            return Mock(**{"list.side_effect": TranscriptsDisabled(ID)})
+        response = Mock(status_code=200)
+        response.json.return_value = {"videoDetails": {"videoId": ID, "lengthSeconds": "146"}}
+        self.post.return_value = video_response([
+            {"start_seconds": 146, "notes": "Invalid exact end."},
+            {"start_seconds": 153, "notes": "Invalid time past the end."},
+            {"start_seconds": 145, "notes": LESSON}])
+        with patch("requests.Session.request", return_value=response) as request, \
+                patch("youtube_material.YouTubeTranscriptApi", new=player):
+            body, refs, *_ = extract(SHORT)
+        request.assert_called_once()
+        self.post.assert_called_once()
+        self.assertNotIn("Invalid", body)
+        self.assertEqual(refs, ["AI-extracted YouTube notes · ~02:25"])
+        self.assertIn("146s", self.post.call_args.kwargs["json"]["input"][1]["text"])
+
+    def test_unverified_player_duration_does_not_authorize_a_seek(self):
+        for details in ({"videoId": "another", "lengthSeconds": "146"},
+                        {"videoId": ID, "lengthSeconds": "146", "isLive": True},
+                        {"videoId": ID, "lengthSeconds": "-6"}, {}):
+            response = Mock(status_code=200)
+            response.json.return_value = {"videoDetails": details}
+            with CaptionSession(ID) as session, patch("requests.Session.request", return_value=response):
+                session.post("https://www.youtube.com/youtubei/v1/player")
+                self.assertIsNone(session.duration)
 
     def test_visual_mode_can_use_video_first_or_recover_from_overload_with_captions(self):
         self.post.return_value = video_response([{"start_seconds": 17, "notes": LESSON}])
@@ -114,7 +143,7 @@ class YouTubeTests(unittest.TestCase):
             {"start_seconds": 90, "notes": LESSON}, {"start_seconds": 10, "notes": LESSON},
             {"start_seconds": 120, "notes": LESSON.replace(" ", "  ")}])
         text, refs, *_ = extract(SHORT)
-        self.assertEqual(refs, ["AI-extracted YouTube notes · 00:10"])
+        self.assertEqual(refs, ["AI-extracted YouTube notes · Note 1"])
         self.assertEqual(text.count(LESSON), 1)
 
     def test_alternate_reader_handles_unavailable_model_and_long_video(self):

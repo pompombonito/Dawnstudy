@@ -204,6 +204,20 @@ class BatchingTests(unittest.TestCase):
             self.assertFalse(is_study_question(dict(item, question=stem), "multiple_choice"))
         self.assertTrue(is_study_question(dict(item, question="Which lunar phase follows the last quarter as the illuminated area shrinks?"), "multiple_choice"))
 
+    def test_live_video_questions_need_context_for_cycles_and_observations(self):
+        card = {"answer": "Full moon", "source_evidence": "The illuminated fraction increases toward a full moon.",
+                "explanation": "At full moon the entire near side is illuminated."}
+        for stem in ("What specific lunar phase is observed during the documented segments?",
+                     "What state does the moon reach at the conclusion of its cycle according to the provided observations?",
+                     "What is the status of the lunar surface when the moon completes a cycle at the full moon phase?",
+                     "What is the last phase of the lunar cycle?",
+                     "Which color is seen during the clip?"):
+            self.assertFalse(is_study_question(dict(card, question=stem), "multiple_choice"), stem)
+        for stem in ("Which phase follows a waxing gibbous moon as illumination increases?",
+                     "Starting at a full moon, which phase returns after one complete lunar cycle?",
+                     "What phase is reached when the moon's entire near side is illuminated?"):
+            self.assertTrue(is_study_question(dict(card, question=stem), "multiple_choice"), stem)
+
     def test_video_choice_rejects_unsupported_absence_and_list_keys(self):
         item = {"question": "What phases does the moon transition between?",
                 "answer": "New moon, crescent, quarter, gibbous, and full moon phases",

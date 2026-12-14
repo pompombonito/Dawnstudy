@@ -113,15 +113,24 @@ function youtubeVideoLink(value: string): string | null {
     return null;
   }
 }
+function questionLabel(count: number) {
+  return count + (count === 1 ? " question" : " questions");
+}
+
 function MaterialCitations({ card, url }: { card: Card; url?: string }) {
   if (!card.source_refs?.length) return null;
   const video = url && youtubeVideoLink(url);
+  // Only new, duration-bounded estimates use the ~ marker. Older AI
+  // timestamps and reads without player metadata link to the video itself.
+  const refs = new Set(card.source_refs.map(source =>
+    video && source.startsWith("AI-extracted YouTube notes · ") && !source.includes("~")
+      ? "AI-extracted YouTube notes" : source));
   return <div className="material-citations"><strong>From your material</strong>
-    {card.source_refs.map(source => {
-      const time = video && source.match(/^(?:YouTube captions|AI-extracted YouTube notes) · ((?:\d+:)?[0-5]\d:[0-5]\d)$/);
-      if (!time) return <span key={source}>{source}</span>;
-      const seconds = time[1].split(":").reduce((sum, part) => sum * 60 + Number(part), 0);
-      return <a key={source} href={video + "&t=" + seconds + "s"} target="_blank" rel="noreferrer">
+    {Array.from(refs, source => {
+      const time = source.match(/^(?:YouTube captions · |AI-extracted YouTube notes · ~)((?:\d+:)?[0-5]\d:[0-5]\d)$/);
+      if (!video || (!time && source !== "AI-extracted YouTube notes")) return <span key={source}>{source}</span>;
+      const seconds = time?.[1].split(":").reduce((sum, part) => sum * 60 + Number(part), 0);
+      return <a key={source} href={seconds === undefined ? video : video + "&t=" + seconds + "s"} target="_blank" rel="noreferrer">
         {source} <ExternalLink size={13} aria-hidden="true"/>
       </a>;
     })}
@@ -950,9 +959,10 @@ export default function Home() {
       : "Continue generating to retry the remaining questions.";
     const notices = [studySet.incomplete
       ? `${count} of ${requested} questions are ${synced ? "saved" : "ready"}. ${incompleteAction}`
-      : `Your study set is ready with ${count} questions.`];
-    if (data.auto_model) notices.push("Auto chose " + modelName(data.auto_model) + ".");
-    if (data.fallback) notices.push(modelName(data.fallback.to) + " helped complete the generation.");
+      : `Your study set is ready with ${questionLabel(count)}.`];
+    if (data.models_used?.length) {
+      notices.push("Created with " + [...new Set(data.models_used.map(id => modelName(id)))].join(", ") + ".");
+    }
     if (data.notices?.length) notices.push(...data.notices);
     setNotice(notices.join(" "));
     const unique = studySet.items.filter(item => !item.practice_repeat).length;
@@ -1006,7 +1016,7 @@ export default function Home() {
       if (synced) resetGenerationCancellation();
       setGenerationNeedsReconnect(!synced);
       setGenerationStatus(synced ? null : {
-        status: "paused", stage: "saving", message: `${data.items.length} questions are ready. We’ll retry saving automatically.`,
+        status: "paused", stage: "saving", message: `${questionLabel(data.items.length)} ${data.items.length === 1 ? "is" : "are"} ready. We’ll retry saving automatically.`,
         completed: data.items.length, requested: data.requested_count || data.items.length,
       });
     }
@@ -1960,7 +1970,7 @@ export default function Home() {
                   <button onClick={() => void startReview()}>Review what’s due ({progress.due_count})<ArrowRight size={17}/></button>
                 </section>}
                 {account && <>
-                <section className="desk-library"><div className="desk-section-head"><h3>Recent sets</h3><button type="button" aria-label="Open library" onClick={() => navigateTo("library")}><ArrowUpRight size={18}/></button></div>{libraryFeedback}{sets.length ? <div className="desk-recent-list">{sets.slice(0,3).map((studySet,index) => <button type="button" key={studySet.id} onClick={() => openSavedSet(studySet)}><span className={`desk-set-icon tone-${index}`}><BookOpen size={20}/></span><span><strong>{studySet.title}</strong><small>{studySet.items.length} questions · {ageLabel(studySet.created_at)}</small></span><ChevronRight size={16}/></button>)}</div> : libraryStatus === "ready" && <div className="desk-empty"><FolderOpen size={27}/><p>Your saved sets will appear here.</p></div>}</section></>}
+                <section className="desk-library"><div className="desk-section-head"><h3>Recent sets</h3><button type="button" aria-label="Open library" onClick={() => navigateTo("library")}><ArrowUpRight size={18}/></button></div>{libraryFeedback}{sets.length ? <div className="desk-recent-list">{sets.slice(0,3).map((studySet,index) => <button type="button" key={studySet.id} onClick={() => openSavedSet(studySet)}><span className={`desk-set-icon tone-${index}`}><BookOpen size={20}/></span><span><strong>{studySet.title}</strong><small>{questionLabel(studySet.items.length)} · {ageLabel(studySet.created_at)}</small></span><ChevronRight size={16}/></button>)}</div> : libraryStatus === "ready" && <div className="desk-empty"><FolderOpen size={27}/><p>Your saved sets will appear here.</p></div>}</section></>}
                 {!account && composerStep === 0 && <section className="format-guide">
                   <h2>Practice formats</h2>
                   {types.filter(type => inputMode === "questionnaire" || type.id !== "same_as_source").map(({id, title, detail, icon: Icon}) =>
@@ -1981,7 +1991,7 @@ export default function Home() {
           </> : null}
           {reviewActive && <section className="review-panel"><div className="result-head"><div><div className="result-kicker"><span/> SPACED REPETITION</div><h2>{reviewQueue.length ? reviewQueue[0].study_set_title : "Review complete"}</h2><p>{reviewQueue.length ? `${reviewQueue.length} cards in this session · ${quizTypeLabel(quizKind(reviewQueue[0].card, reviewQueue[0].type))}` : "You’re all caught up for now. Nice work showing up."}</p></div><button className="plain-icon" title="Close review" onClick={() => { setReviewActive(false); setReviewQueue([]); setSelectedOption(null); }}><X size={18}/></button></div>{reviewQueue.length ? <div className="study-card"><div className="study-card-top"><span className="flashcard-label">REVIEW {reviewQueue.length} LEFT</span></div>{reviewQueue[0].card.answer_origin === "inferred" && <p className="import-review-note">AI-inferred answer · review for accuracy</p>}{renderQuestionImages(reviewQueue[0].card)}{renderCardInteraction(reviewQueue[0].card, reviewQueue[0].type, true)}<AnswerExplanation card={reviewQueue[0].card} revealed={revealed}/>{revealed && <div className="rating-row"><button disabled={reviewBusy} onClick={() => void gradeCard("again")}><b>Again</b><small>{reviewQueue[0].intervals.again}</small></button><button disabled={reviewBusy} onClick={() => void gradeCard("hard")}><b>Hard</b><small>{reviewQueue[0].intervals.hard}</small></button><button disabled={reviewBusy} onClick={() => void gradeCard("good")}><b>Good</b><small>{reviewQueue[0].intervals.good}</small></button><button disabled={reviewBusy} onClick={() => void gradeCard("easy")}><b>Easy</b><small>{reviewQueue[0].intervals.easy}</small></button></div>}</div> : <button className="review-done" onClick={() => { setReviewActive(false); setReviewQueue([]); }}>Back to study desk <ChevronRight size={15}/></button>}</section>}
           {result && practiceActive && !reviewActive && <section ref={practicePanel} className="practice-panel">
-            <div className="result-head"><div><div className="result-kicker"><span/> {practiceSecondsPerQuestion === 0 ? "SELF-PACED PRACTICE" : "TIMED PRACTICE TEST"}</div><h2>{result.title}</h2><p>{practiceComplete ? "Test results and explanations" : `${result.items.length} questions · ${practiceSecondsPerQuestion === 0 ? "no time limit" : `${practiceSecondsPerQuestion} seconds per question`}`}</p></div><div className="practice-head-actions"><button className={`quiz-fullscreen-button ${isFullscreen ? "is-fullscreen" : ""}`} type="button" onClick={() => void toggleExerciseFullscreen()} aria-label={isFullscreen ? "Exit quiz fullscreen" : "Show quiz fullscreen"} aria-pressed={isFullscreen}><FullscreenIcon size={19}/><span>{isFullscreen ? "Exit fullscreen" : "Quiz fullscreen"}</span></button><button className="plain-icon" title="Exit practice test" onClick={() => { setPracticeActive(false); setPracticeComplete(false); }}><X size={18}/></button></div></div>
+            <div className="result-head"><div><div className="result-kicker"><span/> {practiceSecondsPerQuestion === 0 ? "SELF-PACED PRACTICE" : "TIMED PRACTICE TEST"}</div><h2>{result.title}</h2><p>{practiceComplete ? "Test results and explanations" : `${questionLabel(result.items.length)} · ${practiceSecondsPerQuestion === 0 ? "no time limit" : `${practiceSecondsPerQuestion} seconds per question`}`}</p></div><div className="practice-head-actions"><button className={`quiz-fullscreen-button ${isFullscreen ? "is-fullscreen" : ""}`} type="button" onClick={() => void toggleExerciseFullscreen()} aria-label={isFullscreen ? "Exit quiz fullscreen" : "Show quiz fullscreen"} aria-pressed={isFullscreen}><FullscreenIcon size={19}/><span>{isFullscreen ? "Exit fullscreen" : "Quiz fullscreen"}</span></button><button className="plain-icon" title="Exit practice test" onClick={() => { setPracticeActive(false); setPracticeComplete(false); }}><X size={18}/></button></div></div>
             {!practiceComplete && practiceCard ? <>
               <div className="practice-timer"><AlarmClock size={18}/><span>{practiceSecondsPerQuestion === 0 ? "No time limit" : `${Math.floor(practiceTimeLeft / 60)}:${String(practiceTimeLeft % 60).padStart(2, "0")} remaining`}</span><span className="practice-progress" aria-live="polite" aria-atomic="true">Question {practiceIndex + 1} of {result.items.length}</span></div>
               <div className="practice-question"><span className="face-label">QUESTION {practiceIndex + 1}</span><h3>{practiceCard.question}</h3>
