@@ -218,6 +218,27 @@ class BatchingTests(unittest.TestCase):
                      "What phase is reached when the moon's entire near side is illuminated?"):
             self.assertTrue(is_study_question(dict(card, question=stem), "multiple_choice"), stem)
 
+    def test_silent_visual_properties_need_a_reference_and_a_real_explanation(self):
+        card = dict(question="What property of the moon remains relatively constant while its visible illuminated area increases and decreases?",
+                    answer="Overall size and orientation", source_refs=["AI-extracted YouTube notes \u00b7 Note 2"],
+                    source_evidence="The size and orientation appear relatively constant as illumination changes.",
+                    explanation="Apparent diameter depends on the distance to the observer.")
+        self.assertFalse(is_study_question(card, "multiple_choice"))
+        sweep = dict(card, question="What demonstrates the changing angle of illumination across the lunar surface?",
+                     answer="Shadows and lighting sweep repeatedly from right to left and left to right",
+                     source_evidence="Lighting appears to sweep along the lunar surface.")
+        self.assertFalse(is_study_question(sweep, "multiple_choice"))
+        framed = dict(card, question="What stays fixed relative to the Sun as a spacecraft turns?",
+                      answer="The orientation of the shield", explanation="The sunward shield keeps the instruments in shadow.",
+                      source_evidence="The shield remains facing the Sun during the turn.")
+        self.assertTrue(is_study_question(framed, "multiple_choice"))
+        echo = dict(framed, explanation="The orientation of the shield remains fixed relative to the sun.")
+        self.assertFalse(is_study_question(echo, "multiple_choice"))
+        reading = dict(card, question="In which direction is English typically read?", answer="Left to right",
+                       explanation="A line starts at its left margin and finishes at its right margin.",
+                       source_evidence="English text is read from left to right.")
+        self.assertTrue(is_study_question(reading, "multiple_choice"))
+
     def test_video_choice_rejects_unsupported_absence_and_list_keys(self):
         item = {"question": "What phases does the moon transition between?",
                 "answer": "New moon, crescent, quarter, gibbous, and full moon phases",

@@ -219,6 +219,34 @@ class YouTubeDeliveryTests(unittest.TestCase):
             self.assertEqual(card["explanation"], LIGHT["explanation"])
             self.assertEqual(card["source_refs"], ["AI-extracted YouTube notes · Note 1"])
 
+    def test_silent_moon_quiz_only_repeats_the_grounded_phase_transition(self):
+        phase = dict(question="What phase immediately follows the waxing crescent during the cyclical change of moon phases?",
+                     answer="First quarter", options=["Third quarter", "Full moon", "First quarter", "Waning gibbous"],
+                     explanation="The sequence progresses from waxing crescent to first quarter before moving to waxing gibbous.",
+                     source_evidence="The waxing crescent grows to first quarter, then waxing gibbous.")
+        size = dict(question="What property of the moon remains relatively constant while its visible illuminated area increases and decreases?",
+                    answer="Overall size and orientation", options=["Surface color", "Surface temperature", "Orbital speed", "Overall size and orientation"],
+                    explanation="The size and orientation stay relatively constant while illumination changes.",
+                    source_evidence="The moon's size and orientation appear relatively constant as illumination changes.")
+        direction = "Shadows and lighting sweep repeatedly from right to left and left to right"
+        sweep = dict(question="What demonstrates the changing angle of illumination across the lunar surface?",
+                     answer=direction, options=[direction, "The visible illuminated area remains completely static",
+                         "The moon alters its orbital distance rapidly", "The moon changes its overall physical size"],
+                     explanation="Shadows and lighting sweeping across the surface demonstrate the changing angle of illumination.",
+                     source_evidence=direction + ".")
+        self.reader.return_value = video_response([{"start_seconds": i, "notes": card["source_evidence"]}
+                                                   for i, card in enumerate([phase, size, sweep])])
+        self.provider.side_effect = [completion(phase, size, sweep), completion(insufficient=True), completion(insufficient=True)]
+        job = self.submit(3, source_choice="true")
+        self.assertEqual(job["stage"], "source_choice", job)
+        self.assertEqual(job["completed"], 1)
+        delivery.ManualTimer.pending[0].fire()
+        cards = self.fixture.job()["result"]["items"]
+        self.assertEqual([item["answer"] for item in cards], ["First quarter"] * 3)
+        self.assertEqual([bool(item.get("practice_repeat")) for item in cards], [False, True, True])
+        self.reader.assert_called_once()
+        self.assertEqual(self.provider.call_count, 3)
+
     def test_footage_recall_only_refills_do_not_spin_or_become_repeats(self):
         trivia = dict(SUGARS, question="What specific product is observed during the documented segments?")
         self.provider.side_effect = [completion(LIGHT)] + [completion(trivia)] * 3

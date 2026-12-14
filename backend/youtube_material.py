@@ -48,7 +48,9 @@ For silent footage compare frames throughout the clip. Explain separate observab
 relative motion, orientation, alignment, changes in visible fraction, recurring landmarks, apparent size
 and shadows ONLY where visible. Compare the same landmark across different frames. Where supported,
 give distinct evidence for several different aspects, not a single overall description. Include concrete
-examples of different states, transitions and contrasts. State the reference object and what stays constant.
+examples of different states, transitions and contrasts. Use a named physical reference, not screen
+directions. Check small variations across the whole clip before claiming something stays constant.
+For silent cycles, prefer named intermediate states and their observable differences over camera motion.
 For repetitive footage summarize each independent pattern ONCE at its earliest support. Never enumerate
 repeated cycles or frames. Do not treat an arbitrary starting frame as the start of a physical process.
 Separate viewpoint changes from object motion. Never infer actual geometry, scale, cause, purpose or
@@ -273,9 +275,44 @@ def is_video_lookup(question):
                     and re.search(r"\b(?:moon|lunar|phases?|oscillation|periodic|rotation|orbit|wave)\b", stem, re.I)))
 
 
+_SCREEN_DIRECTION = re.compile(r"\b(?:left(?:-| )to(?:-| )right|right(?:-| )to(?:-| )left|"
+                               r"(?:across|towards?|on) (?:the )?(?:left|right) (?:edge|side) of the screen)\b", re.I)
+_VISUAL_MOTION = re.compile(r"\b(?:sweep\w*|shadows?|lighting|illuminat\w*|camera|frames?|screen|pan(?:s|ning)?)\b", re.I)
+_UNCHANGED = re.compile(r"\b(?:constant|unchanged|fixed|same|stable|invariant|identical)\b", re.I)
+_VISUAL_PROPERTY = re.compile(r"\b(?:size|diameter|tilt|orientation|position|angle|scale|alignment)\b", re.I)
+_REFERENCE_FRAME = re.compile(r"\b(?:relative to|with respect to|as seen from|viewed from|compared (?:with|to)|"
+                              r"towards?|facing|parallel to|perpendicular to|measured (?:from|in))\b", re.I)
+
+
+def is_unframed_visual_claim(item):
+    """A viewer's left/right or an unanchored appearance isn't a physical invariant."""
+    if not any(label.startswith("AI-extracted YouTube notes") for label in item.get("source_refs", [])):
+        return False
+    claim = " ".join((item["question"], item["answer"]))
+    if _SCREEN_DIRECTION.search(claim) and _VISUAL_MOTION.search(claim):
+        return True
+    return bool(_UNCHANGED.search(claim) and _VISUAL_PROPERTY.search(claim)
+                and not _REFERENCE_FRAME.search(claim)
+                and not re.search(r"\b(?:measured|calculated|actual|physical|numerical)\b", claim, re.I))
+
+
+def _explanation_terms(text):
+    # Ignore grammatical differences like "remain" vs "stay" or "sweeps"
+    # vs "sweeping" when checking whether the reason adds any information.
+    terms = set()
+    for word in question_terms(text):
+        if word in {"it", "its", "they", "that", "these", "there", "while", "and", "or", "has", "have",
+                    "remains", "remain", "stays", "stay", "being", "be", "can", "will", "when", "which"}:
+            continue
+        if len(word) > 4 and word.isascii() and word.isalpha():
+            word = re.sub(r"(?:ing|ed|s)$", "", word).removesuffix("e")
+        terms.add(word)
+    return terms
+
+
 def is_study_question(item, study_format):
     """Reject navigation trivia and answers missing usable supporting content."""
-    if is_video_lookup(item["question"]):
+    if is_video_lookup(item["question"]) or is_unframed_visual_claim(item):
         return False
     quotes = item.get("statement_evidence") or [item.get("source_evidence", "")]
     if any(not 12 <= len(quote.strip()) <= 240 or not any(c.isalnum() for c in quote) for quote in quotes):
@@ -303,7 +340,7 @@ def is_study_question(item, study_format):
         if _ATTRIBUTION.search(explanation) and not _REASON.search(explanation):
             return False
         if (not item.get("statement_combinations")
-                and not set(question_terms(explanation)).difference(question_terms(item["question"] + " " + answer))):
+                and not _explanation_terms(explanation).difference(_explanation_terms(item["question"] + " " + answer))):
             return False
     return True
 

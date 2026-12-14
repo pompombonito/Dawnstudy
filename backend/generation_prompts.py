@@ -91,8 +91,9 @@ def study_prompt(count, contract, difficulty, focus, excerpt, web, video, topic,
             "middle or ending frames, presenter actions, visual styling or camera angles. No references to "
             "observations, segments or the source. A repeated cycle has no inherent first or last state. "
             "Ask about what changes, not which states were present. Distinguish appearance from actual shape "
-            "or size. Cite one video section per quote. Explain with an additional supporting fact or "
-            "contrast. Use credible alternatives from the same topic without absurd extremes."
+            "or size. Avoid screen directions and claims of constant size or orientation without a named "
+            "reference. Cite one video section per quote. Explain with a specific supporting detail or "
+            "contrast that the question and answer do not already give. Use plausible alternatives."
         )
     if video or topic or allow_short:
         lines.append('Return fewer items if necessary. If none are supported, return '

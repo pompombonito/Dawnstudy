@@ -2681,9 +2681,11 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
                 candidates = list(grounded_candidates(candidates, video_excerpt()[1]))
             only_clip_recall = False
             if video_excerpt:
-                from youtube_material import is_study_question, is_video_lookup
+                from youtube_material import is_study_question, is_unframed_visual_claim, is_video_lookup
                 before_quality = len(candidates)
-                only_clip_recall = bool(candidates) and all(is_video_lookup(item["question"]) for item in candidates)
+                only_clip_recall = bool(candidates) and all(
+                    is_video_lookup(item["question"]) or is_unframed_visual_claim(item) for item in candidates
+                )
                 candidates = [item for item in candidates if is_study_question(item, study_format)]
                 if len(candidates) < before_quality:
                     output_feedback[model_id] = "video_quality"
