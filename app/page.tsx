@@ -4,6 +4,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { importedAnswerMatches, importedOptionIsCorrect } from "./imported-answers";
 import { normalizedAnswer, resolveChoiceAnswers as choiceAnswerOptions, quizKind, quizAnswerIsCorrect } from "./quiz-answers";
 import Avatar from "./components/Avatar";
+import DesktopSignIn from "./components/DesktopSignIn";
 import QuestionCountDialog from "./components/QuestionCountDialog";
 import StudyFigures from "./components/StudyFigures";
 import AnswerExplanation, { type ExplanationCard } from "./components/AnswerExplanation";
@@ -364,6 +365,7 @@ export default function Home() {
   const [authToken, setAuthToken] = useState("");
   const community = useCommunity(authToken, account?.id);
   const [authOpen, setAuthOpen] = useState(false);
+  const [desktopClient, setDesktopClient] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState("");
   const input = useRef<HTMLInputElement>(null);
@@ -424,6 +426,10 @@ export default function Home() {
 
   useEffect(() => {
     setSiteOrigin(window.location.origin);
+    try {
+      if (new URLSearchParams(location.search).get("desktop") === "1") sessionStorage.setItem("dawnstudy_desktop", "1");
+      setDesktopClient(sessionStorage.getItem("dawnstudy_desktop") === "1");
+    } catch { setDesktopClient(new URLSearchParams(location.search).get("desktop") === "1"); }
     let initialTheme: Theme = "classic-light";
     let token: string | null = null;
     try {
@@ -482,7 +488,7 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (!authOpen || !GOOGLE_CLIENT_ID || !googleButton.current) return;
+    if (!authOpen || desktopClient || !GOOGLE_CLIENT_ID || !googleButton.current) return;
     const renderGoogleButton = () => {
       if (!window.google || !googleButton.current) return;
       googleButton.current.innerHTML = "";
@@ -515,7 +521,7 @@ export default function Home() {
       script.onerror = () => { script.remove(); setAuthError("Google sign-in could not load. Check your connection and try again."); };
       document.head.appendChild(script);
     }
-  }, [authOpen]);
+  }, [authOpen, desktopClient]);
 
   useEffect(() => {
     if (!authOpen) return;
@@ -2172,7 +2178,7 @@ export default function Home() {
             <div className="auth-brand"><Wordmark/></div>
             <h2 id="auth-title">Sign in to Dawnstudy</h2>
             <p className="auth-subtitle">Use a verified Gmail or eligible CEU account to create sets and save your progress.</p>
-            {GOOGLE_CLIENT_ID ? <div className="google-button-wrap"><div ref={googleButton} className="google-signin-container"/></div>
+            {desktopClient ? <DesktopSignIn onLogin={acceptLogin}/> : GOOGLE_CLIENT_ID ? <div className="google-button-wrap"><div ref={googleButton} className="google-signin-container"/></div>
               : <div className="google-not-ready" role="status">Google sign-in is unavailable. Please try again later.</div>}
             {authBusy && <p role="status">Signing in…</p>}
             {authError && <div className="auth-error" role="alert">{authError}</div>}
