@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import "./dawn-ui.css";
+import "./desktop-auth.css";
 import "./community/community.css";
 import "./character-themes.css";
 import "./classic-themes.css";

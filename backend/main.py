@@ -599,6 +599,10 @@ def google_sign_in(body: GoogleSignIn):
         raise storage_http_error(exc) from exc
 
 
+from desktop_auth_api import create_desktop_router
+app.include_router(create_desktop_router(authenticated_user, find_user_by_id, auth_response, StorageError, storage_http_error, is_allowed_email))
+
+
 @app.get("/api/auth/me")
 def get_account(user: dict[str, str] = Depends(authenticated_user)):
     return public_user(user)
