@@ -124,6 +124,33 @@ class BlueprintDeliveryTests(unittest.TestCase):
         self.assertEqual(recovered.json()["completed"], 3)
         self.assertEqual(self.provider.call_count, requests_before_restart)
 
+    def test_second_search_reopens_only_missing_topic_and_waits_through_quota(self):
+        questions = [
+            ("Which pigment absorbs red and blue light?", "Chlorophyll", "Chlorophyll absorbs red and blue light."),
+            ("What does water splitting release?", "Oxygen", "Water splitting releases oxygen."),
+            ("Where do energy conversion reactions occur?", "Chloroplasts", "Energy conversion reactions take place in chloroplasts."),
+            ("What event can occur at a volcano?", "An eruption", "A volcano has eruptions."),
+        ]
+        cards = [{"question": q, "answer": a, "source_evidence": evidence} for q, a, evidence in questions]
+        empty = {"items": [], "insufficient_source": True}
+        self.provider.side_effect = [
+            {"items": cards[:2]}, {"items": cards[2:3]}, empty,
+            empty, self.main.ProviderError("groq", "test", 429, "temporary quota", retry_after=91),
+            {"items": cards[3:]},
+        ]
+        self.assertEqual(self.submit(source_choice="true").status_code, 202)
+        self.assertEqual(self.fixture.job()["stage"], "source_choice")
+        delivery.ManualTimer.pending[0].fire()
+        self.assertEqual(self.fixture.job()["stage"], "waiting")
+        self.assertEqual(self.fixture.job()["finish_count"], 3)
+        delivery.ManualTimer.pending[-1].fire()
+        result = self.fixture.job()["result"]
+        self.assertEqual([card["blueprint_topic"] for card in result["items"]], ["t1"]*3 + ["t2"])
+        self.assertEqual([card["answer"] for card in result["items"]], [q[1] for q in questions])
+        for call in self.provider.call_args_list[3:]:
+            self.assertIn('"topic": "Volcanoes"', call.args[3])
+        self.assertFalse(any(card.get("practice_repeat") for card in result["items"]))
+
     def test_checkpoint_must_match_blueprint_and_cannot_exceed_topic_quota(self):
         evidence = "Photosynthesis converts light energy into chemical energy."
         card = {"question": "What kind of energy is converted?", "answer": "Light energy", "source_evidence": evidence}

@@ -11,7 +11,7 @@ try {
     const context = await browser.newContext({ viewport: { width, height: 740 }, reducedMotion: "reduce" });
     const errors = [], posts = [];
     await mockStudy(context, base, true, width === 390 ? "classic-dark" : "classic-light");
-    let job = { job_id: "count-test", requested: 5, completed: 2, can_cancel: true, status: "queued",
+    let job = { job_id: "count-test", requested: 4, completed: 2, can_cancel: true, status: "queued",
       stage: "waiting", can_finish: true, finish_count: 2, message: "Waiting for service capacity." };
     const complete = decision => {
       const items = quiz.items.slice(0, 2).map((card, i) => ({
@@ -19,8 +19,9 @@ try {
           : decision === "full" ? "AI-extracted YouTube notes · ~00:17"
           : decision === "unique" ? "AI-extracted YouTube notes · Note 1" : "AI-extracted YouTube notes · 02:33"]
       }));
-      if (decision === "full" || decision === "timeout") {
-        while (items.length < 5) items.push({ ...items[0], card_id: "copy-" + items.length, practice_repeat: true });
+      if (decision === "full") items.push(...quiz.items.slice(2));
+      if (decision === "timeout") {
+        while (items.length < 4) items.push({ ...items[0], card_id: "copy-" + items.length, practice_repeat: true });
       }
       job = { job_id: job.job_id, status: "complete", stage: "complete", can_cancel: false,
         completed: items.length, requested: items.length, count_choice: decision, message: "Ready",
@@ -35,7 +36,10 @@ try {
         const action = url.pathname.split("/").pop();
         if (action !== "acknowledge") {
           posts.push(action);
-          complete(action === "finish" ? "unique" : url.searchParams.get("choice"));
+          if (action === "count" && url.searchParams.get("choice") === "full") {
+            job = { ...job, status: "running", stage: "finishing", count_choice: "full",
+              message: "Looking for more distinct questions…", completed: 3, can_finish: true, finish_count: 3 };
+          } else complete("unique");
         }
         body = { ok: true };
       }
@@ -56,12 +60,20 @@ try {
       const dialog = page.getByRole("dialog");
       await dialog.waitFor();
       assert.match(await dialog.innerText(), /2 questions/);
+      assert.match(await dialog.innerText(), /Some may repeat/);
       assert.equal(await dialog.evaluate(node => node.contains(document.activeElement) && node.scrollWidth <= node.clientWidth), true);
       await page.getByText("27s", { exact: true }).waitFor();
       if (choice === "timeout") complete("timeout");
-      else await dialog.getByRole("button", { name: choice === "full" ? "Create all 5 with repeats" : "Keep 2 questions" }).click();
+      else await dialog.getByRole("button", { name: choice === "full" ? "Continue to 4 questions" : "Keep 2 questions" }).click();
     }
-    if (choice === "full" || choice === "timeout") {
+    if (choice === "full") {
+      await page.getByRole("button", { name: "Finish with 3 questions" }).waitFor();
+      assert.equal(await page.getByRole("dialog").count(), 0);
+      complete("full");
+    }
+    if (choice === "timeout") {
+      await page.getByRole("button", { name: "Got it" }).waitFor();
+      assert.match(await page.getByRole("dialog").innerText(), /2 questions repeat to reach 4/);
       await page.getByRole("button", { name: "Got it" }).click();
       await page.getByRole("button", { name: "Next", exact: true }).click();
       await page.getByRole("button", { name: "Next", exact: true }).click();

@@ -201,6 +201,21 @@ class YouTubeDeliveryTests(unittest.TestCase):
         self.assertEqual(self.provider.call_count, 2)
         self.assertIn("up to 1 distinct", self.provider.call_args.kwargs["payload"]["messages"][0]["content"])
 
+    def test_timeout_revisits_video_evidence_and_finds_another_distinct_card(self):
+        self.provider.side_effect = [completion(LIGHT), completion(insufficient=True), completion(insufficient=True),
+                                     completion(LIGHT, SUGARS)]
+        job = self.submit(2, source_choice="true")
+        self.assertEqual(job["stage"], "source_choice")
+        delivery.ManualTimer.pending[0].fire()
+        result = self.fixture.job()["result"]
+        self.assertEqual([card["question"] for card in result["items"]], [LIGHT["question"], SUGARS["question"]])
+        self.assertFalse(any(card.get("practice_repeat") for card in result["items"]))
+        self.reader.assert_called_once()
+        prompt = self.provider.call_args.kwargs["payload"]["messages"][0]["content"]
+        self.assertIn("Find overlooked facts", prompt)
+        self.assertIn(LIGHT["source_evidence"], prompt)
+        self.assertIn(SUGARS["source_evidence"], prompt)
+
     def test_short_captionless_quiz_uses_one_read_and_repeats_only_the_verified_card(self):
         self.reader.return_value = video_response([{"start_seconds": 8, "notes": LIGHT["source_evidence"]}])
         job = self.submit(95, source_choice="true")
@@ -212,7 +227,8 @@ class YouTubeDeliveryTests(unittest.TestCase):
         cards = self.fixture.job()["result"]["items"]
         self.assertEqual(len(cards), 95)
         self.assertEqual(len({card["card_id"] for card in cards}), 95)
-        self.provider.assert_called_once()
+        self.assertEqual(self.provider.call_count, 3)
+        self.reader.assert_called_once()
         for card in cards:
             self.assertEqual(card["correct_answer"], LIGHT["answer"])
             self.assertCountEqual(card["options"], LIGHT["options"])
@@ -236,7 +252,7 @@ class YouTubeDeliveryTests(unittest.TestCase):
                      source_evidence=direction + ".")
         self.reader.return_value = video_response([{"start_seconds": i, "notes": card["source_evidence"]}
                                                    for i, card in enumerate([phase, size, sweep])])
-        self.provider.side_effect = [completion(phase, size, sweep), completion(insufficient=True), completion(insufficient=True)]
+        self.provider.side_effect = [completion(phase, size, sweep)] + [completion(insufficient=True)] * 4
         job = self.submit(3, source_choice="true")
         self.assertEqual(job["stage"], "source_choice", job)
         self.assertEqual(job["completed"], 1)
@@ -245,11 +261,11 @@ class YouTubeDeliveryTests(unittest.TestCase):
         self.assertEqual([item["answer"] for item in cards], ["First quarter"] * 3)
         self.assertEqual([bool(item.get("practice_repeat")) for item in cards], [False, True, True])
         self.reader.assert_called_once()
-        self.assertEqual(self.provider.call_count, 3)
+        self.assertEqual(self.provider.call_count, 5)
 
     def test_footage_recall_only_refills_do_not_spin_or_become_repeats(self):
         trivia = dict(SUGARS, question="What specific product is observed during the documented segments?")
-        self.provider.side_effect = [completion(LIGHT)] + [completion(trivia)] * 3
+        self.provider.side_effect = [completion(LIGHT)] + [completion(trivia)] * 6
         job = self.submit(10, source_choice="true")
         self.assertEqual(job["stage"], "source_choice", job)
         self.assertEqual(job["completed"], 1)
@@ -258,7 +274,7 @@ class YouTubeDeliveryTests(unittest.TestCase):
         self.assertEqual(len(result["items"]), 10)
         self.assertEqual({card["question"] for card in result["items"]}, {LIGHT["question"]})
         self.reader.assert_called_once()
-        self.assertEqual(self.provider.call_count, 4)
+        self.assertEqual(self.provider.call_count, 7)
 
     def test_insufficient_source_is_not_mistaken_for_a_quota_reset(self):
         self.provider.side_effect = [completion(LIGHT)] + [completion(insufficient=True)] * 10

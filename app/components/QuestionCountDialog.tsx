@@ -16,6 +16,7 @@ export default function QuestionCountDialog({ unique, total, remainingMs, onSele
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const count = unique + (unique === 1 ? " question" : " questions");
+  const repeats = total - unique;
   const Icon = onSelect ? Layers : Copy;
 
   useEffect(() => {
@@ -51,17 +52,17 @@ export default function QuestionCountDialog({ unique, total, remainingMs, onSele
     <div className="count-heading"><Icon size={21} aria-hidden="true"/><h2 id="count-title">
       {onSelect ? "How many questions would you like?" : "Your study set is ready"}
     </h2></div>
-    <p id="count-detail">We found <strong>{count}</strong> without repeats. {onSelect
-      ? <>To reach <strong>{total}</strong>, we’ll repeat some for practice.</>
-      : <>We repeated some for practice to reach <strong>{total}</strong>.</>}</p>
+    <p id="count-detail">{onSelect
+      ? <>We found <strong>{count}</strong> so far. We’ll keep looking for new ones. Some may repeat if there isn’t enough material.</>
+      : <>We found <strong>{count}</strong> without repeats. {repeats === 1 ? "One question repeats" : repeats + " questions repeat"} to reach <strong>{total}</strong>.</>}</p>
     {onSelect ? <>
       <p id="count-timing" className="count-timing">{seconds > 0 && !submitting
-        ? <>We’ll create all {total} in <strong role="timer">{seconds}s</strong> unless you choose.</>
-        : submitting ? "Saving your choice…" : "Finishing your set…"}</p>
+        ? <>We’ll continue in <strong role="timer">{seconds}s</strong> unless you choose.</>
+        : submitting ? "Saving your choice…" : "Continuing your set…"}</p>
       {error && seconds > 0 && <p role="alert">{error}</p>}
       <div className="count-actions">
         <button disabled={submitting || !seconds} onClick={() => void choose("unique")}>Keep {count}</button>
-        <button disabled={submitting || !seconds} onClick={() => void choose("full")}>Create all {total} with repeats</button>
+        <button disabled={submitting || !seconds} onClick={() => void choose("full")}>Continue to {total} questions</button>
       </div>
     </> : <>
       <p id="count-timing" className="count-timing">You’ll see “Repeat for practice” on those questions.</p>

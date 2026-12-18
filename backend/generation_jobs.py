@@ -50,7 +50,7 @@ class GenerationJobs:
     def _can_finish(job):
         return (job["status"] in {"running", "queued"} and not job.get("_committing")
                 and job["stage"] not in {"source_choice", "saving"}
-                and not job.get("count_choice") and job.get("_finishable", False)
+                and job.get("count_choice") != "unique" and job.get("_finishable", False)
                 and 0 < job.get("_ready_count", 0) < job["requested"])
 
     def _public(self, job_id, job):
@@ -126,6 +126,7 @@ class GenerationJobs:
             snapshot = deepcopy(job["checkpoint"])
             snapshot["items"] = [card for card in snapshot["items"] if not card.get("explanation_pending")]
             count = len(snapshot["items"])
+            snapshot.pop("count_choice", None)
             snapshot.update(incomplete=False, requested_count=count, ready_to_save=True)
             job.update(_early_finish=True, _committing=True, count_choice="unique",
                        status="running", stage="saving", completed=count, requested=count,

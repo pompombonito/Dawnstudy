@@ -213,6 +213,7 @@ class BlueprintPlan:
         back_matter = [bool(re.search(r"(?im)^(?:subject index|author index|references|recommended resources)\b", body))
                        for body in bodies]
         self.ranked = {}
+        self.reserve = {}
         for topic in blueprint.topics:
             if not self.targets[topic.id]:
                 continue
@@ -233,6 +234,16 @@ class BlueprintPlan:
             # Bound no-evidence calls on long books while allowing several
             # different chapters to contribute evidence.
             self.ranked[topic.id] = [windows[index] for index in ranked[:8]]
+            # Keep lower-ranked sections for the optional second search. If
+            # keywords miss a synonym, let the scoped prompt inspect the text.
+            self.reserve[topic.id] = [windows[index] for index in ranked[8:16]] if ranked else windows[:8]
+
+    def reopen_topics(self):
+        """Recheck unfinished topic quotas after the learner asks for more."""
+        self.unsupported.clear()
+        for topic_id, sections in self.reserve.items():
+            self.ranked[topic_id].extend(sections)
+        self.reserve.clear()
 
     def counts(self, completed):
         return self.prior + Counter(item.get("blueprint_topic") for item in completed)

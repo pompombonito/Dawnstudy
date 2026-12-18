@@ -1,5 +1,6 @@
 """Source exhaustion, quota failures and final count selection through the job API."""
 import copy
+import json
 from concurrent.futures import ThreadPoolExecutor
 import threading
 from unittest import TestCase
@@ -23,7 +24,7 @@ class SourceChoiceTests(TestCase):
 
     def offer(self, count=7):
         self.provider.side_effect = [self.fixture.provide(None, None, None, None,
-            {"properties": {"items": {"maxItems": 2}}}, None), EMPTY, EMPTY]
+            {"properties": {"items": {"maxItems": 2}}}, None), EMPTY, EMPTY, EMPTY, EMPTY]
         response = self.task.submit(count, source_choice="true")
         self.assertEqual(response.status_code, 202, response.text)
         job = self.task.job()
@@ -52,7 +53,73 @@ class SourceChoiceTests(TestCase):
         self.assertEqual(result["items"], initial["checkpoint"]["items"])
         self.assertEqual(self.provider.call_count, 3)
 
-    def test_yes_reaches_200_with_independent_ids_and_no_extra_requests(self):
+    def test_full_looks_for_new_questions_and_never_pads_a_successful_search(self):
+        initial = self.offer(7)
+        self.provider.side_effect = self.fixture.provide
+        self.assertEqual(self.choose("full").json(), {"choice": "full"})
+        result = self.task.job()["result"]
+        self.assertEqual(result["items"][:2], initial["checkpoint"]["items"])
+        self.assertEqual(len({card["question"] for card in result["items"]}), 7)
+        self.assertFalse(any(card.get("practice_repeat") for card in result["items"]))
+        self.assertFalse(result["notices"])
+        calls = self.provider.call_args_list[3:]
+        self.assertEqual([call.args[4]["properties"]["items"]["maxItems"] for call in calls], [2, 2, 1])
+        self.assertIn("Find overlooked facts", calls[0].args[3])
+        self.assertIn(initial["checkpoint"]["items"][0]["question"], calls[0].args[3])
+        self.assertEqual(self.choose("unique").json(), {"choice": "full"})
+        self.assertEqual(self.provider.call_count, 6)
+
+    def test_timeout_keeps_every_new_card_and_repeats_only_remaining_gap(self):
+        self.offer(5)
+        new = self.fixture.provide(None, None, None, None, {"properties": {"items": {"maxItems": 2}}}, None)
+        self.provider.side_effect = [EMPTY, new, EMPTY, EMPTY]
+        delivery.ManualTimer.pending[0].fire()
+        result = self.task.job()["result"]
+        self.assertEqual(len(result["items"]), 5)
+        self.assertEqual(len({card["question"] for card in result["items"]}), 4)
+        self.assertEqual([bool(card.get("practice_repeat")) for card in result["items"]], [False]*4 + [True])
+        self.assertIn("untested condition", self.provider.call_args_list[4].args[3])
+        self.assertEqual(self.provider.call_count, 7)
+        self.assertEqual(len(delivery.ManualTimer.pending), 1)
+
+    def test_full_waits_for_capacity_instead_of_repeating_and_can_finish_early(self):
+        self.offer()
+        self.provider.side_effect = [main.ProviderError("groq", "test", 429, "temporary quota", retry_after=91)]
+        self.choose("full")
+        job = self.task.job()
+        self.assertEqual((job["stage"], job["finish_count"]), ("waiting", 2))
+        self.assertEqual(job["checkpoint"]["count_choice"], "full")
+        self.assertFalse(self.fixture.sets)
+        self.assertEqual(self.task.client.post(self.url + "/finish").status_code, 202)
+        delivery.ManualTimer.pending[-1].fire()
+        self.assertEqual(self.task.job()["completed"], 2)
+        self.assertEqual(self.provider.call_count, 4)
+        self.assertNotIn("count_choice", self.task.job()["result"])
+
+    def test_restart_resumes_renewed_search_without_another_dialog(self):
+        self.offer(4)
+        self.provider.side_effect = [main.ProviderError("groq", "test", 429, "temporary quota", retry_after=91)]
+        delivery.ManualTimer.pending[0].fire()
+        checkpoint = self.task.job()["checkpoint"]
+        self.assertEqual(checkpoint["count_choice"], "timeout")
+        self.provider.side_effect = [EMPTY, EMPTY]
+        with patch.object(main, "generation_jobs", main.GenerationJobs()):
+            self.task.submit(4, source_choice="true", checkpoint_json=json.dumps(checkpoint))
+            self.assertEqual(self.task.job()["status"], "complete")
+            self.assertEqual(self.task.job()["completed"], 4)
+            self.assertIn("Find overlooked facts", self.provider.call_args_list[-2].args[3])
+            self.assertEqual(self.provider.call_count, 6)
+
+    def test_full_prefers_a_fresh_available_model(self):
+        self.offer(4)
+        models = main.configured_ai_models() + [("groq:other", "groq", "other", "key", "Other")]
+        self.provider.side_effect = self.fixture.provide
+        with patch.object(main, "configured_ai_models", return_value=models):
+            self.choose("full")
+        self.assertEqual(self.provider.call_args.args[1], "other")
+        self.assertEqual(len(self.fixture.sets[self.task.request_id]["items"]), 4)
+
+    def test_yes_reaches_200_with_independent_ids_only_after_second_exhaustion(self):
         self.offer(200)
         self.assertEqual(self.choose("full").json(), {"choice": "full"})
         job = self.task.job()
@@ -63,7 +130,7 @@ class SourceChoiceTests(TestCase):
         self.assertEqual(len({item["card_id"] for item in cards}), 200)
         self.assertEqual(sum(bool(item.get("practice_repeat")) for item in cards), 198)
         self.assertEqual([item["question"] for item in cards], [item["question"] for item in cards[:2]] * 100)
-        self.assertEqual(self.provider.call_count, 3)
+        self.assertEqual(self.provider.call_count, 5)
         self.assertTrue(delivery.ManualTimer.pending[0].cancelled)
 
     def test_timer_finishes_if_browser_never_polls_again(self):
@@ -93,6 +160,36 @@ class SourceChoiceTests(TestCase):
         now[0] = 30
         self.assertEqual(self.choose("unique").json(), {"choice": "timeout"})
         self.assertEqual(len(self.task.job()["result"]["items"]), 7)
+
+    def test_renewed_search_rejects_reversed_fact_but_keeps_independent_question(self):
+        first = {"question": "Which pigment absorbs light?", "answer": "Chlorophyll",
+                 "source_evidence": "Chlorophyll absorbs light"}
+        reverse = dict(first, question="What does chlorophyll absorb?", answer="Light")
+        different = {"question": "Which structures do chloroplasts contain?", "answer": "Thylakoids",
+                     "source_evidence": "chloroplasts contain thylakoids."}
+        self.provider.side_effect = [{"items": [first]}, EMPTY, EMPTY, {"items": [reverse, different]}]
+        self.task.submit(2, source_choice="true")
+        self.choose("full")
+        cards = self.task.job()["result"]["items"]
+        self.assertEqual([item["answer"] for item in cards], ["Chlorophyll", "Thylakoids"])
+        self.assertFalse(any(card.get("practice_repeat") for card in cards))
+
+    def test_prior_set_fact_cannot_fill_gap_as_a_paraphrase(self):
+        card = {"question": "Which pigment absorbs light?", "answer": "Chlorophyll",
+                "source_evidence": "Chlorophyll absorbs light"}
+        paraphrase = dict(card, question="What substance captures energy for photosynthesis?")
+        self.assertEqual(main.add_unique_items([], [paraphrase], 1, compare_facts=True, prior_cards=[card]), 0)
+
+    def test_statement_reordering_is_not_a_distinct_question(self):
+        from test_statement_combinations import raw_item
+        first = raw_item()
+        shuffled = raw_item(question="Which claims about plants are true?")
+        shuffled["statements"].reverse()
+        independent = raw_item(true_numbers=(2, 3, 4))
+        cards = [main.build_statement_card(item, lambda _: True) for item in (first, shuffled, independent)]
+        kept = [cards[0]]
+        self.assertEqual(main.add_unique_items(kept, cards[1:], 3, compare_facts=True), 1)
+        self.assertEqual(kept[-1], cards[-1])
 
     def test_duplicate_only_responses_exhaust_notes(self):
         self.provider.side_effect = lambda *args: {"items": [{"question": "What absorbs light?", "answer": "Chlorophyll"}]}
@@ -128,7 +225,7 @@ class SourceChoiceTests(TestCase):
         before = self.task.job()["checkpoint"]["items"]
         delivery.ManualTimer.pending[-1].fire()
         self.assertEqual(self.task.job()["result"]["items"], before)
-        self.assertEqual(self.provider.call_count, 3)
+        self.assertEqual(self.provider.call_count, 5)
 
     def test_continuation_works_even_if_no_new_questions_remain(self):
         self.offer()
@@ -138,7 +235,7 @@ class SourceChoiceTests(TestCase):
         before = copy.deepcopy(saved["items"])
         self.task.request_id = str(uuid4())
         self.url = "/api/generation-jobs/" + self.task.request_id
-        self.provider.side_effect = [EMPTY, EMPTY]
+        self.provider.side_effect = [EMPTY] * 4
         self.task.submit(7, source_choice="true", study_set_id=saved["id"])
         self.assertEqual(self.task.job()["requested"], 9)
         self.assertEqual(self.task.job()["completed"], 2)
@@ -154,7 +251,7 @@ class SourceChoiceTests(TestCase):
         result = {"requested_count": 7, "items": items, "notices": [], "type": "multiple_choice",
                   "blueprint_coverage": [{"topic_id": "t1", "requested": 5, "completed": 1},
                                          {"topic_id": "t2", "requested": 2, "completed": 1}]}
-        main.complete_limited_set(result, "full")
+        main.fill_unavoidable_repeats(result)
         self.assertEqual([row["completed"] for row in result["blueprint_coverage"]], [5, 2])
         self.assertTrue(all(card["statement_combinations"] for card in result["items"]))
         self.assertEqual(len(result["items"]), 7)
@@ -228,7 +325,7 @@ class SourceChoiceTests(TestCase):
     def test_short_upload_can_still_yield_one_verified_question(self):
         self.fixture.material = b"Chlorophyll absorbs light for photosynthesis."
         self.provider.side_effect = [{"items": [{"question": "Which pigment absorbs light?",
-            "answer": "Chlorophyll", "source_evidence": self.fixture.material.decode()}]}, EMPTY, EMPTY]
+            "answer": "Chlorophyll", "source_evidence": self.fixture.material.decode()}]}] + [EMPTY] * 4
         self.task.submit(count=15, source_choice="true")
         self.assertEqual(self.task.job()["stage"], "source_choice")
         self.choose("full")

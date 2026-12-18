@@ -216,10 +216,18 @@ def _answer_key(value):
     return words
 
 
+def _statement_set(question):
+    """The same four claims in a different order still test the same thing."""
+    claims = re.findall(r"(?m)^[1-4][.)]\s+([^\n]+)", question)
+    return sorted(observation_key(text) for text in claims) if len(claims) == 4 else []
+
+
 def repeats_video_fact(item, previous):
     """Detect paraphrases using the keyed answer and cited fact, even across batches."""
     if item.get("statement_combinations"):
-        return False
+        claims = _statement_set(item["question"])
+        return bool(claims) and any(other.get("statement_combinations")
+                                    and _statement_set(other["question"]) == claims for other in previous)
     answer = _answer_key(item["answer"])
     quote = set(question_terms(item.get("source_evidence", "")))
     if not answer or not quote:
@@ -243,6 +251,12 @@ def repeats_video_fact(item, previous):
                 return True
             shared = len(quote & prior)
             if shared >= 4 and shared >= .8 * max(len(quote), len(prior)):
+                return True
+        if quote == prior or (min(len(quote), len(prior)) >= 3 and (quote < prior or prior < quote)):
+            # Swapping the given and the answer can disguise the same relation,
+            # even when one citation includes a longer stretch of the passage.
+            if (set(prior_answer) <= stem and set(answer) <= set(question_terms(other["question"]))
+                    and set(answer).isdisjoint(prior_answer)):
                 return True
         if not refs.intersection(other.get("source_refs", [])):
             continue

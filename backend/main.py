@@ -2310,7 +2310,7 @@ def repeats_question(question: str, previous_questions: list[str]) -> bool:
 
 
 def add_unique_items(existing: list[dict[str, Any]], candidates: list[dict[str, Any]], limit: int,
-                     excluded_questions: list[str] | None = None, *, video=False, compare_facts=False) -> int:
+                     excluded_questions: list[str] | None = None, *, video=False, compare_facts=False, prior_cards=()) -> int:
     seen = [str(item.get("question") or "") for item in existing]
     seen.extend(excluded_questions or [])
     if video or compare_facts:
@@ -2323,7 +2323,8 @@ def add_unique_items(existing: list[dict[str, Any]], candidates: list[dict[str, 
             continue
         if video or compare_facts:
             terms = question_terms(question)
-            if (video and len(terms) >= 5 and terms in seen_terms) or repeats_video_fact(item, existing):
+            if ((video and len(terms) >= 5 and terms in seen_terms)
+                    or repeats_video_fact(item, existing) or (prior_cards and repeats_video_fact(item, prior_cards))):
                 continue
             if video:
                 seen_terms.add(terms)
@@ -2419,6 +2420,13 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
     state = _generation_state.get()
     cooldowns = state.setdefault("cooldowns", {}) if durable and state is not None else {}
     unavailable_models = state.setdefault("unavailable_models", set()) if durable and state is not None else set()
+    searching = bool(state and state.get("count_choice") in ("full", "timeout"))
+    if searching:
+        # Prefer a fresh perspective without spending scarce daily requests first.
+        ordered = sorted(ordered, key=lambda route: (
+            route[1] == "gemini" and gemini_capacity.scarce(route[2]),
+            route[0] in state.get("first_pass_models", ()),
+        ))
     queue = deque(choice for choice in ordered if choice[0] not in unavailable_models)
     token_limits = state.setdefault("token_limits", {}) if durable and state is not None else {}
     output_feedback = state.setdefault("output_feedback", {}) if durable and state is not None else {}
@@ -2439,19 +2447,22 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
     trivia_attempts = state.setdefault("video_trivia", defaultdict(int)) if allow_short and video_excerpt else defaultdict(int)
     exhausted = state.setdefault("exhausted", defaultdict(int)) if allow_short else defaultdict(int)
     source_count = getattr(prompt_builder, "source_window_count", 1)
-    has_prior = bool(state and state.get("has_prior_cards"))
+    prior_cards = state.get("prior_cards", ()) if state else ()
 
     def all_spent():
         return len(exhausted) == source_count and min(exhausted.values()) >= 2
 
     def limited_result():
-        if completed or has_prior:
+        if completed or prior_cards:
             return {"title": title, "items": completed, "insufficient_source": True}, used_models, fallback, True
         source = "video" if video_excerpt else "material"
         raise HTTPException(422, f"This {source} didn't provide enough new evidence for the selected quiz. "
                                  "Try a broader focus or add more study material.")
 
     if blueprint_plan:
+        if searching and not state.get("reopened_topics"):
+            blueprint_plan.reopen_topics()
+            state["reopened_topics"] = True
         blueprint_plan.restart_pass()
     statement_combinations = "statements" in schema.get("properties", {}).get("items", {}).get("items", {}).get("properties", {})
     if len(completed) == question_count:
@@ -2517,11 +2528,14 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
                     source_window_cycles = recovery_rounds = 0
             status_message = (f"{label} is working on {blueprint_plan.topic.title}…" if blueprint_plan
                               else f"{label} is {'generating' if not completed else 'finishing your questions'}…")
+            if searching:
+                scope = f" about {blueprint_plan.topic.title}" if blueprint_plan else ""
+                status_message = f"Looking for more distinct questions{scope}…"
             generation_progress("generating" if not completed else "finishing", status_message, len(completed), label)
             # On a short video, a single duplicate can otherwise require
             # several full round trips. Ask for at most one spare candidate
             # on a capable route. Never increase the saved question count.
-            spare = (video_excerpt and not blueprint_plan and not statement_combinations
+            spare = (video_excerpt and not searching and not blueprint_plan and not statement_combinations
                      and provider == "gemini" and model.startswith("gemini-")
                      and not batch_reductions and not empty_attempts and batch < adaptive_batch_size
                      and (batch > 1 or completed))
@@ -2535,6 +2549,14 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
                     return limited_result()
                 prompt_builder.advance_source_window(len(completed))
                 continue
+            if searching:
+                section = (blueprint_plan.topic.id, blueprint_plan.index) if blueprint_plan else prompt_builder.window_index()
+                if exhausted.get(section, 0):
+                    prompt += ("\nLook for an untested condition, comparison, exception or consequence that "
+                               "the evidence states explicitly. Skip any already-tested relationship.")
+                else:
+                    prompt += ("\nFind overlooked facts in the material. Test a different property or a new "
+                               "application supported by an unused quote. Never rephrase or reverse a prior item.")
             prompt += "\n" + QUESTION_QUALITY_INSTRUCTIONS
             feedback = output_feedback.pop(model_id, None)
             if feedback == "comparison":
@@ -2574,8 +2596,14 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
                     max_tokens = max(generation_max_tokens(provider, model, requested), token_limits.get(model_id, 0))
                     payload = generate_with_provider(provider, model, api_key, compacted, model_schema, max_tokens)
                 check_generation_cancelled()
+                if allow_short and not searching:
+                    state.setdefault("first_pass_models", set()).add(model_id)
                 if payload.get("insufficient_source") is True and payload.get("items") == []:
                     if blueprint_plan:
+                        if searching:
+                            exhausted[section] += 1
+                            if exhausted[section] < 2:
+                                continue
                         blueprint_plan.report_insufficient()
                         empty_attempts = 0
                         continue
@@ -2695,7 +2723,7 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
                     output_feedback[model_id] = "video_quality"
             item_limit = min(question_count, len(completed) + batch) if blueprint_plan else question_count
             added = add_unique_items(completed, candidates, item_limit, excluded_questions, video=bool(video_excerpt),
-                                     compare_facts=allow_short)
+                                     compare_facts=allow_short, prior_cards=prior_cards)
             if video_excerpt and received_count and added < min(batch, received_count):
                 output_feedback[model_id] = "video_quality"
             if received_count:
@@ -2725,7 +2753,7 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
                 if checkpoint:
                     checkpoint({"title": title, "items": completed, "models_used": used_models})
             else:
-                if allow_short and not failed and only_clip_recall and (completed or has_prior) and not blueprint_plan:
+                if allow_short and not failed and only_clip_recall and (completed or prior_cards) and not blueprint_plan:
                     # An exhausted clip can keep yielding grounded descriptions
                     # of the footage. Give the model corrective feedback and try
                     # again before offering the set that passed the checks.
@@ -2737,7 +2765,7 @@ def generate_with_fallback(prompt_builder, schema: dict[str, Any], selected_mode
                             return limited_result()
                         if prompt_builder.advance_source_window(len(completed)):
                             continue
-                if allow_short and not failed and candidates and (completed or has_prior):
+                if allow_short and not failed and candidates and (completed or prior_cards):
                     # A second all-duplicate pass can confirm exhaustion even
                     # when a model ignores the empty-items instruction.
                     if blueprint_plan:
@@ -3240,13 +3268,12 @@ def questionnaire_format_preview(raw_files, page_ranges, target, existing_items=
             if item["questionnaire_index"] not in existing]
 
 
-def complete_limited_set(result, choice):
-    """Finalize from checked cards only. No additional inference or invented answers."""
+def fill_unavoidable_repeats(result):
+    """Fill only the gap left after the renewed search exhausted the evidence."""
     originals = result["items"]
     target = result["requested_count"]
     result["incomplete"] = False
-    if choice == "unique":
-        result["requested_count"] = len(originals)
+    if len(originals) >= target:
         return
     repeats = []
     coverage = result.get("blueprint_coverage", [])
@@ -3268,7 +3295,7 @@ def complete_limited_set(result, choice):
         row["completed"] = sum(item.get("blueprint_topic") == row["topic_id"] for item in result["items"])
     result["notices"].append(f"We found {len(originals)} distinct "
                              f"{'question' if len(originals) == 1 else 'questions'}. "
-                             f"The rest repeat for practice.")
+                             f"{len(copies)} {'is a repeat' if len(copies) == 1 else 'are repeats'}.")
 
 
 def persist_generation_result(result, user):
@@ -3593,7 +3620,7 @@ def generate(
     blueprint_plan = None
     if blueprint:
         target = state.get("blueprint_target", question_count) if state is not None else question_count
-        prior = state.get("blueprint_prior", ()) if state is not None else ()
+        prior = state.get("prior_cards", ()) if state is not None else ()
         blueprint_plan = BlueprintPlan(blueprint, target, windows, prior)
     expected_batches = max(1, (question_count + 3) // 4)
     if not blueprint_plan and len(windows) > expected_batches:
@@ -3619,7 +3646,10 @@ def generate(
             group = [windows[(window_index + i) % len(windows)] for i in range(window_span)]
             batch_text = "\n\n".join(section for section, _ in group)
             batch_labels = {label for _, labels in group for label in labels}
-        if youtube_source and not blueprint_plan and not statement_combinations and completed:
+        # The first pass trims spent observations to save tokens. Revisit
+        # the full excerpt for overlooked details with all duplicate checks on.
+        searching = state and state.get("count_choice") in ("full", "timeout")
+        if youtube_source and not searching and not blueprint_plan and not statement_combinations and completed:
             from youtube_material import fresh_observations
             batch_text = fresh_observations(batch_text, completed)
         active_excerpt = batch_text
@@ -3948,12 +3978,17 @@ async def start_generation_job(
     job_state = {
         "source_choice": source_choice is True and input_mode == "notes" and (not existing_questions or bool(base_set))
                          and not any(item.get("imported") for item in (base_set or {}).get("items", [])),
-        "has_prior_cards": bool(base_set and base_set["items"]),
+        "prior_cards": tuple(base_set["items"]) if base_set else (),
         "quiz_blueprint": blueprint,
         "quiz_blueprint_digest": blueprint_digest,
         "blueprint_target": target_count,
-        "blueprint_prior": tuple(base_set["items"]) if base_set and blueprint else (),
     }
+    # Restore the learner's decision after a host restart. The material must
+    # still pass the fingerprint check and the renewed search must run.
+    if (job_state["source_choice"] and latest_checkpoint and latest_checkpoint.get("incomplete")
+            and latest_checkpoint.get("count_choice") in ("full", "timeout")):
+        job_state["count_choice"] = latest_checkpoint["count_choice"]
+        update({"count_choice": job_state["count_choice"]})
 
     def remember_ready(result):
         nonlocal ready_result
@@ -3979,6 +4014,9 @@ async def start_generation_job(
         if base_set and snapshot.get("continued_set_id") != base_set["id"]:
             snapshot = merge_continued_generation(base_set, snapshot)
         snapshot.setdefault("id", base_set["id"] if base_set else job_id)
+        snapshot.pop("needs_count_choice", None)
+        if job_state.get("count_choice") in ("full", "timeout") and snapshot.get("incomplete"):
+            snapshot["count_choice"] = job_state["count_choice"]
         latest_checkpoint = snapshot
         target_count = snapshot.get("requested_count") or target_count
         ready_count = sum(not item.get("explanation_pending", False) for item in snapshot["items"])
@@ -4023,7 +4061,15 @@ async def start_generation_job(
         timer.start()
 
     def resume_choice(choice):
+        nonlocal ready_result
         job_state["count_choice"] = choice
+        if choice in ("full", "timeout"):
+            # Reuse the parsed source and verified cards. Forget first-pass
+            # misses only, keeping quota cooldowns and validation feedback.
+            ready_result = None
+            job_state.pop("exhausted", None)
+            job_state.pop("video_trivia", None)
+            checkpoint(latest_checkpoint)
         enqueue()
 
     def run():
@@ -4056,7 +4102,8 @@ async def start_generation_job(
             if ready_result is not None:
                 result = deepcopy(ready_result)
                 if result.pop("needs_count_choice", False):
-                    complete_limited_set(result, job_state["count_choice"])
+                    # Only "Keep" finalizes the snapshot without another search.
+                    result.update(requested_count=len(result["items"]), incomplete=False)
                     update({"requested": result["requested_count"], "completed": len(result["items"])})
                 result = persist_generation_result(result, user)
             else:
@@ -4066,10 +4113,16 @@ async def start_generation_job(
             if result.get("needs_count_choice"):
                 if not result["items"]:
                     raise HTTPException(422, "Add more study material to create a supported question.")
-                checkpoint(result)
-                remember_ready(result)
-                awaiting_choice = True
-                return
+                if job_state.get("count_choice") not in ("full", "timeout"):
+                    checkpoint(result)
+                    remember_ready(result)
+                    awaiting_choice = True
+                    return
+                # Only proven source exhaustion from a second pass reaches
+                # here. A provider or storage failure follows the retry path.
+                result.pop("needs_count_choice")
+                fill_unavoidable_repeats(result)
+                result = persist_generation_result(result, user)
             if base_set:
                 begin_generation_commit()
                 remember_ready(result)
@@ -4124,7 +4177,8 @@ async def start_generation_job(
                 update({"status": "error", "message": "Generation could not finish. Please try again shortly.", "error_status": 503})
         finally:
             if deferred is None or generation_jobs.is_cancelled(job_id):
-                job_state.clear()
+                if not awaiting_choice:
+                    job_state.clear()
                 with _generation_inputs_lock:
                     _generation_inputs.pop(job_id, []).clear()
                     _generation_input_sizes.pop(job_id, None)
@@ -4147,8 +4201,8 @@ async def start_generation_job(
             if generation_jobs.is_cancelled(job_id):
                 generation_jobs.finish_cancelled(job_id)
             elif awaiting_choice:
-                # Release the original files and prompt closure before the timer
-                # can submit another worker. The immutable result is sufficient.
+                # Raw uploads are released. The callback retains the prepared
+                # source for a follow-up search without another video read or OCR.
                 if not generation_jobs.offer_source_choice(job_id, len(ready_result["items"]), target_count, resume_choice):
                     generation_jobs.finish_cancelled(job_id)
         if deferred is not None:
